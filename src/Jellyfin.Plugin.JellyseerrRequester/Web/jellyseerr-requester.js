@@ -2,8 +2,8 @@
  * Jellyseerr Requester - Jellyfin web client integration.
  * Jellyseerr titles are added to search results by the server, so they work in every client
  * (requesting there = adding to favorites). In Jellyfin web, this script also adds a "Request"
- * button with a season picker to their detail pages, a Downloads row (progress, stalled downloads, Remove)
- * and Trending / Popular rows to the home page.
+ * button with a season picker to their detail pages, and rows to the home page: Downloads (progress, stalled
+ * downloads, Remove), Recommended for you, Trending and Popular.
  * Works the same with Jellyseerr and Seerr (same API).
  */
 (function () {
@@ -29,6 +29,16 @@
         5: 'Available',
         6: 'Blocked'
     };
+    // Download states (DownloadDto.State): same names and colors as the poster badges (PosterBadge.cs).
+    var DOWNLOAD_STATES = {
+        downloading: { label: 'Downloading', icon: 'arrow_downward', tone: 'active' },
+        queued: { label: 'Queued', icon: 'format_list_bulleted', tone: 'idle' },
+        paused: { label: 'Paused', icon: 'pause', tone: 'idle' },
+        missing: { label: 'Searching', icon: 'search', tone: 'idle' },
+        importing: { label: 'Importing', icon: 'save_alt', tone: 'importing' },
+        waiting: { label: 'Not released', icon: 'event', tone: 'idle' },
+        stalled: { label: 'Stalled', icon: 'priority_high', tone: 'stalled' }
+    };
     // Label of the disabled Request button when the title can't be requested.
     var DONE_LABEL = {
         2: 'Already requested',
@@ -48,9 +58,14 @@
         discoverPromise: null,
         downloads: null,
         downloadsAt: 0,
-        downloadsPromise: null
+        downloadsPromise: null,
+        recommendations: null,
+        recommendationsAt: 0,
+        recommendationsPromise: null
     };
     var DOWNLOADS_TTL = 60 * 1000;
+    // Short: they change after each title watched.
+    var RECOMMENDATIONS_TTL = 60 * 1000;
 
     var DISCOVER_ROWS = [
         { list: 'trending', title: 'Trending' },
@@ -88,6 +103,10 @@
     function icon(name) {
         // Jellyfin web ships Material Icons with one class per glyph.
         return '<span class="material-icons ' + name + '" aria-hidden="true"></span>';
+    }
+
+    function downloadState(download) {
+        return (download.stale && DOWNLOAD_STATES.stalled) || DOWNLOAD_STATES[download.state] || DOWNLOAD_STATES.downloading;
     }
 
     function apiClient() {
@@ -243,13 +262,24 @@
             '.jsr-card-flag .material-icons{font-size:1.2em;}',
             '.jsr-discover-track>.card:focus-visible{outline:none;}',
             'button.card.jsr-dl-card{border:0;padding:0;background:none;font:inherit;text-align:inherit;cursor:pointer;}',
-            '.jsr-card-chip{position:absolute;top:.4em;left:.4em;display:inline-flex;align-items:center;gap:.2em;max-width:calc(100% - .8em);padding:.2em .6em;border-radius:999px;background:#2563eb;color:#fff;font-size:.75em;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 2px 6px rgba(0,0,0,.4);}',
-            '.jsr-card-chip .material-icons{font-size:1.2em;}',
-            '.jsr-card-chip.jsr-stale{background:#dc2626;}',
-            '.jsr-card-chip.jsr-idle{background:#52525b;}',
-            '.jsr-card-bar{position:absolute;left:0;right:0;bottom:0;height:.35em;background:rgba(0,0,0,.55);}',
-            '.jsr-card-bar>span{display:block;height:100%;background:#3b82f6;}',
-            '.jsr-card-bar.jsr-stale>span{background:#ef4444;}',
+            // Download status on a card: icon on a colored disc, state, details and progress, like the poster badges.
+            '.jsr-card-status{--jsr-tone:#2563eb;position:absolute;left:0;right:0;bottom:0;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:.15em .5em;padding:2.6em .6em .6em;color:#fff;text-align:left;line-height:1.25;background:linear-gradient(to bottom,transparent,rgba(0,0,0,.76) 45%,rgba(0,0,0,.92));}',
+            '.jsr-card-status.jsr-tone-stalled{--jsr-tone:#dc2626;}',
+            '.jsr-card-status.jsr-tone-importing{--jsr-tone:#0f766e;}',
+            '.jsr-card-status.jsr-tone-idle{--jsr-tone:#52525b;}',
+            '.jsr-card-disc{display:flex;align-items:center;justify-content:center;width:1.9em;height:1.9em;border-radius:999px;background:var(--jsr-tone);}',
+            '.jsr-card-disc .material-icons{font-size:1.2em;}',
+            '.jsr-card-state{min-width:0;}',
+            '.jsr-card-state b,.jsr-card-state span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+            '.jsr-card-state b{font-size:.95em;font-weight:700;}',
+            '.jsr-card-state span{font-size:.8em;color:rgba(255,255,255,.85);}',
+            '.jsr-card-bar{grid-column:1/-1;height:.3em;margin-top:.35em;border-radius:999px;background:rgba(255,255,255,.27);overflow:hidden;}',
+            '.jsr-card-bar>span{display:block;height:100%;border-radius:999px;background:var(--jsr-tone);}',
+            '.jsr-tone-active .jsr-card-bar>span{background:#3b82f6;}',
+            '.jsr-tone-idle .jsr-card-bar>span{background:#d4d4d8;}',
+            // Two lines, so the title in "Because you watched…" isn't cut off.
+            '.jsr-recommendations .cardText-secondary{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;line-height:1.3;height:auto;}',
+            '.jsr-tone-stalled .jsr-card-bar>span{background:#ef4444;}',
             '.jsr-discover-track>.card:focus-visible .cardScalable{outline:3px solid #a5b4fc;outline-offset:2px;border-radius:.2em;}',
 
             // Dialog.
@@ -292,7 +322,10 @@
             '.jsr-pill-3{--jsr-c:var(--jsr-s3);--jsr-b:var(--jsr-s3b);}',
             '.jsr-pill-4{--jsr-c:var(--jsr-s4);--jsr-b:var(--jsr-s4b);}',
             '.jsr-pill-5{--jsr-c:var(--jsr-s5);--jsr-b:var(--jsr-s5b);}',
-            '.jsr-pill-6,.jsr-pill-stale{--jsr-c:var(--jsr-s6);--jsr-b:var(--jsr-s6b);}',
+            '.jsr-pill-active{--jsr-c:var(--jsr-s3);--jsr-b:var(--jsr-s3b);}',
+            '.jsr-pill-importing{--jsr-c:var(--jsr-s4);--jsr-b:var(--jsr-s4b);}',
+            '.jsr-pill-idle{--jsr-c:var(--jsr-muted);--jsr-b:var(--jsr-raised-hover);}',
+            '.jsr-pill-6,.jsr-pill-stalled{--jsr-c:var(--jsr-s6);--jsr-b:var(--jsr-s6b);}',
             // Download panel in the dialog.
             '.jsr-dl{padding:.85em 1em;border-radius:10px;background:var(--jsr-s3b);}',
             '.jsr-dl.jsr-stale{background:var(--jsr-s6b);}',
@@ -454,7 +487,7 @@
             btn.innerHTML = icon('add') + '<span>Request</span>';
             btn.title = 'Request with ' + serverName;
         } else {
-            btn.innerHTML = icon(mode === 'stalled' ? 'warning' : 'downloading') + '<span></span>';
+            btn.innerHTML = icon(downloadState(download).icon) + '<span></span>';
             btn.lastChild.textContent = mode === 'stalled' ? 'Stalled' : (download.short || 'Downloading');
             btn.title = download.summary || '';
         }
@@ -486,6 +519,9 @@
             getConfig().then(function (config) {
                 if (config.configured && config.downloadsRow) {
                     ensureDownloadsRow(config);
+                }
+                if (config.configured && config.recommendationsRow) {
+                    ensureRecommendationsRow(config);
                 }
                 if (config.configured && config.discoverRows) {
                     ensureDiscoverRows(config);
@@ -592,6 +628,46 @@
         return state.downloadsPromise;
     }
 
+    function loadRecommendations() {
+        if (state.recommendations && Date.now() - state.recommendationsAt < RECOMMENDATIONS_TTL) {
+            return Promise.resolve(state.recommendations);
+        }
+        if (!state.recommendationsPromise) {
+            state.recommendationsPromise = api('GET', 'Recommendations').then(function (res) {
+                return (res && res.results) || [];
+            }, function (err) {
+                console.warn('Jellyseerr Requester: could not load recommendations', err);
+                return [];
+            }).then(function (list) {
+                state.recommendations = list;
+                state.recommendationsAt = Date.now();
+                state.recommendationsPromise = null;
+                return list;
+            });
+        }
+        return state.recommendationsPromise;
+    }
+
+    // Based on what the user watched and liked. Sits between the Downloads and Trending rows.
+    function ensureRecommendationsRow(config) {
+        var container = homeSectionsContainer();
+        if (!container || container.querySelector('.jsr-recommendations') || container.getAttribute('data-jsr-rec-loading')) {
+            return;
+        }
+        container.setAttribute('data-jsr-rec-loading', '1');
+        loadRecommendations().then(function (items) {
+            container.removeAttribute('data-jsr-rec-loading');
+            var target = homeSectionsContainer();
+            if (!target || target.querySelector('.jsr-recommendations') || !isHomeRoute() || !items.length) {
+                return;
+            }
+            var wrap = document.createElement('div');
+            wrap.className = 'jsr-recommendations';
+            wrap.appendChild(discoverSection({ list: 'recommendations', title: 'Recommended for you', noLink: true }, items, config));
+            target.insertBefore(wrap, target.querySelector('.jsr-discover'));
+        });
+    }
+
     // Requests being downloaded, stalled ones first. Sits above the Trending rows; refreshed on each home visit.
     function ensureDownloadsRow(config) {
         var container = homeSectionsContainer();
@@ -613,7 +689,7 @@
                 title: 'Downloads' + (stalled ? ' · ' + stalled + ' stalled' : ''),
                 link: config.publicUrl ? config.publicUrl + '/requests?filter=processing' : null
             }, items, config));
-            target.insertBefore(wrap, target.querySelector('.jsr-discover'));
+            target.insertBefore(wrap, target.querySelector('.jsr-recommendations, .jsr-discover'));
             wrap.querySelectorAll('.jsr-dl-card').forEach(function (card) {
                 card.addEventListener('click', function () {
                     if (card.getAttribute('aria-busy') === 'true') {
@@ -636,8 +712,16 @@
         var d = item.download || {};
         var label = item.title + (item.year ? ' (' + item.year + ')' : '') + ': ' + (d.summary || '') +
             (item.requestedBy ? ' Requested by ' + item.requestedBy + '.' : '');
-        var chip = d.stale ? icon('warning') + 'Stalled' : escapeHtml(d.short || 'Downloading');
-        var chipClass = d.stale ? ' jsr-stale' : (d.state === 'waiting' || d.state === 'missing' || d.state === 'paused') ? ' jsr-idle' : '';
+        var st = downloadState(d);
+        // Queued hasn't started and importing is done: a percentage says nothing there.
+        var showProgress = d.progress != null && (d.stale || (d.state !== 'queued' && d.state !== 'importing'));
+        var percent = showProgress ? Math.floor(d.progress * 100) + '%' : '';
+        // Second line: what the state alone doesn't say.
+        var left = d.state === 'downloading' && !d.stale ? timeLeft(d.estimatedCompletion) : '';
+        var detail = [percent, left].filter(Boolean).join(' · ');
+        if (!detail && d.since && d.state === 'missing') {
+            detail = 'for ' + timeAgo(d.since).replace(/ ago$/, '');
+        }
         return '<button type="button" class="card overflowPortraitCard card-hoverable jsr-dl-card" data-type="' + escapeHtml(item.mediaType) +
             '" data-tmdb="' + escapeHtml(item.tmdbId) + '" title="' + escapeHtml(label) + '" aria-label="' + escapeHtml(label) + '">' +
             '<div class="cardBox cardBox-bottompadded">' +
@@ -645,8 +729,11 @@
             '<div class="cardPadder cardPadder-overflowPortrait"></div>' +
             '<div class="cardImageContainer coveredImage cardContent">' +
             (item.posterPath ? '<img class="jsr-card-img" loading="lazy" decoding="async" alt="" src="' + POSTER_BASE + escapeHtml(item.posterPath) + '">' : '') +
-            '<span class="jsr-card-chip' + chipClass + '">' + chip + '</span>' +
-            (d.progress != null ? '<span class="jsr-card-bar' + (d.stale ? ' jsr-stale' : '') + '"><span style="width:' + (d.progress * 100).toFixed(1) + '%"></span></span>' : '') +
+            '<div class="jsr-card-status jsr-tone-' + st.tone + '">' +
+            '<span class="jsr-card-disc">' + icon(st.icon) + '</span>' +
+            '<span class="jsr-card-state"><b>' + st.label + '</b>' + (detail ? '<span>' + escapeHtml(detail) + '</span>' : '') + '</span>' +
+            (showProgress ? '<span class="jsr-card-bar"><span style="width:' + (d.progress * 100).toFixed(1) + '%"></span></span>' : '') +
+            '</div>' +
             '</div></div>' +
             '<div class="cardText cardTextCentered cardText-first"><bdi>' + escapeHtml(item.title) + '</bdi></div>' +
             '<div class="cardText cardTextCentered cardText-secondary"><bdi>' + escapeHtml(item.requestedBy || item.year || '') + '</bdi></div>' +
@@ -662,7 +749,7 @@
         section.innerHTML =
             '<div class="sectionTitleContainer sectionTitleContainer-cards padded-left padded-right jsr-discover-head">' +
             '<h2 class="sectionTitle sectionTitle-cards">' + escapeHtml(row.title) + '</h2>' +
-            ((row.link || config.publicUrl)
+            (!row.noLink && (row.link || config.publicUrl)
                 ? '<a class="jsr-discover-link" target="_blank" rel="noopener" href="' + escapeHtml(row.link || (config.publicUrl + '/discover/' + row.list)) + '">' +
                   escapeHtml('Open in ' + serverName) + icon('open_in_new') + '</a>'
                 : '') +
@@ -691,7 +778,8 @@
         }
         var img = client.getUrl('Items/' + item.itemId + '/Images/Primary', params);
         var href = '#/details?id=' + encodeURIComponent(item.itemId) + (serverId ? '&serverId=' + encodeURIComponent(serverId) : '');
-        var label = item.title + (item.year ? ' (' + item.year + ')' : '') + (item.inLibrary ? ', in your library' : ', from ' + serverName);
+        var label = item.title + (item.year ? ' (' + item.year + ')' : '') + (item.inLibrary ? ', in your library' : ', from ' + serverName) +
+            (item.reason ? '. ' + item.reason : '');
         return '<a class="card overflowPortraitCard card-hoverable" href="' + escapeHtml(href) + '" title="' + escapeHtml(label) + '" aria-label="' + escapeHtml(label) + '">' +
             '<div class="cardBox cardBox-bottompadded">' +
             '<div class="cardScalable">' +
@@ -701,7 +789,7 @@
             (item.inLibrary ? '<span class="jsr-card-flag" title="In your library">' + icon('check') + '</span>' : '') +
             '</div></div>' +
             '<div class="cardText cardTextCentered cardText-first"><bdi>' + escapeHtml(item.title) + '</bdi></div>' +
-            '<div class="cardText cardTextCentered cardText-secondary"><bdi>' + escapeHtml(item.year || '') + '</bdi></div>' +
+            '<div class="cardText cardTextCentered cardText-secondary"><bdi>' + escapeHtml(item.reason || item.year || '') + '</bdi></div>' +
             '</div></a>';
     }
 
@@ -712,8 +800,9 @@
     }
 
     function pill(status, download) {
-        if (download && download.stale) {
-            return '<span class="jsr-pill jsr-pill-stale">Stalled</span>';
+        if (download) {
+            var st = downloadState(download);
+            return '<span class="jsr-pill jsr-pill-' + st.tone + '">' + st.label + '</span>';
         }
         return STATUS_LABEL[status] ? '<span class="jsr-pill jsr-pill-' + status + '">' + STATUS_LABEL[status] + '</span>' : '';
     }
@@ -731,19 +820,27 @@
         return hours < 48 ? hours + ' h ago' : Math.round(hours / 24) + ' days ago';
     }
 
+    function timeLeft(value) {
+        var t = value ? Date.parse(value) : NaN;
+        var minutes = Math.round((t - Date.now()) / 60000);
+        if (isNaN(minutes) || minutes < 1) {
+            return '';
+        }
+        var hours = Math.round(minutes / 60);
+        return (minutes < 60 ? minutes + ' min' : hours < 48 ? hours + ' h' : Math.round(hours / 24) + ' days') + ' left';
+    }
+
     // Download progress and, for allowed users, the Remove button. Calls onRemoved() once it's gone.
     function downloadPanel(item, config, onRemoved, onError) {
         var d = item.download;
         var panel = document.createElement('div');
         panel.className = 'jsr-dl' + (d.stale ? ' jsr-stale' : '');
-        var heading = d.stale ? 'Download stalled' : ({
-            waiting: 'Waiting for release', missing: 'Searching for a release', queued: 'Queued',
-            paused: 'Paused', importing: 'Importing'
-        })[d.state] || 'Downloading';
+        var st = downloadState(d);
+        var heading = d.stale ? 'Download stalled' : d.state === 'missing' ? 'Searching for a release' : st.label;
         var ago = timeAgo(d.since);
         var removable = item.status !== STATUS.PARTIAL;
         panel.innerHTML =
-            '<div class="jsr-dl-head">' + icon(d.stale ? 'warning' : 'downloading') + '<span>' + escapeHtml(heading) + '</span>' +
+            '<div class="jsr-dl-head">' + icon(st.icon) + '<span>' + escapeHtml(heading) + '</span>' +
             (ago ? '<span class="jsr-dl-age">Requested ' + escapeHtml(ago) + '</span>' : '') + '</div>' +
             (d.progress != null ? '<div class="jsr-dl-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' +
                 Math.floor(d.progress * 100) + '"><span style="width:' + (d.progress * 100).toFixed(1) + '%"></span></div>' : '') +
@@ -780,6 +877,7 @@
                 api('POST', 'Remove', { mediaType: item.mediaType, tmdbId: item.id }).then(function (res) {
                     state.downloads = null;
                     state.discover = null;
+                    state.recommendations = null;
                     state.requestable = {};
                     onRemoved(res && res.message ? res.message : 'Removed.');
                 }, function (err) {
@@ -1018,7 +1116,7 @@
                 var st = movieQuality === '4k' ? item.status4K : item.status;
                 var ok = canRequestStatus(st);
                 statusSlot.innerHTML = pill(st, movieQuality === '4k' ? null : item.download);
-                setPrimary(ok ? (movieQuality === '4k' ? 'Request in 4K' : 'Request') : (DONE_LABEL[st] || 'Request'), ok);
+                setPrimary(ok ? (movieQuality === '4k' ? 'Request in 4K' : 'Request') : ((movieQuality !== '4k' && item.download && downloadState(item.download).label) || DONE_LABEL[st] || 'Request'), ok);
             };
 
             onPrimary = function () {

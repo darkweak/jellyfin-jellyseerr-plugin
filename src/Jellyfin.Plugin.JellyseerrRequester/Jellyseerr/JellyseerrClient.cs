@@ -128,6 +128,17 @@ public class JellyseerrClient
         => SendAsync(HttpMethod.Get, "/api/v1/movie/" + tmdbId.ToString(CultureInfo.InvariantCulture), null, null, cancellationToken);
 
     /// <summary>
+    /// Gets titles related to a movie or show (TMDB's lists, with their Jellyseerr status).
+    /// </summary>
+    /// <param name="mediaType">"movie" or "tv".</param>
+    /// <param name="tmdbId">TMDB id.</param>
+    /// <param name="list">"recommendations" or "similar".</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>Raw result list.</returns>
+    public Task<JsonNode?> GetRelatedAsync(string mediaType, int tmdbId, string list, CancellationToken cancellationToken)
+        => SendAsync(HttpMethod.Get, string.Format(CultureInfo.InvariantCulture, "/api/v1/{0}/{1}/{2}?page=1", mediaType, tmdbId, list), null, null, cancellationToken);
+
+    /// <summary>
     /// Creates a media request on behalf of a Jellyseerr user.
     /// </summary>
     /// <param name="mediaType">"movie" or "tv".</param>

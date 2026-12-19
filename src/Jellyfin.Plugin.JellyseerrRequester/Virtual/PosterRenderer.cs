@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
-using Jellyfin.Plugin.JellyseerrRequester.Jellyseerr;
 using Microsoft.Extensions.Logging;
 using SkiaSharp;
 
@@ -16,11 +16,6 @@ namespace Jellyfin.Plugin.JellyseerrRequester.Virtual;
 /// </summary>
 public class PosterRenderer
 {
-    /// <summary>
-    /// Badge code for a stalled download (not a Jellyseerr media status).
-    /// </summary>
-    public const int StalledBadge = 100;
-
     private const string TmdbImageBase = "https://image.tmdb.org/t/p/";
     private const int MaxCacheEntries = 300;
 
@@ -46,14 +41,14 @@ public class PosterRenderer
     /// </summary>
     /// <param name="posterPath">TMDB poster path (may be null: a placeholder is drawn).</param>
     /// <param name="title">Title for the placeholder.</param>
-    /// <param name="status">Media status, used for the badge; null for no badge.</param>
+    /// <param name="badge">Status badge; null for none.</param>
     /// <param name="width">Requested width, or null.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>JPEG bytes.</returns>
-    public async Task<byte[]> GetPosterAsync(string? posterPath, string title, int? status, int? width, CancellationToken cancellationToken)
+    public async Task<byte[]> GetPosterAsync(string? posterPath, string title, PosterBadge? badge, int? width, CancellationToken cancellationToken)
     {
         var targetWidth = Math.Clamp(width ?? 400, 80, 780);
-        var key = $"p|{posterPath}|{title}|{status}|{targetWidth}";
+        var key = $"p|{posterPath}|{title}|{badge?.Tag}|{targetWidth}";
         if (TryGetCached(key, out var cached))
         {
             return cached;
@@ -66,7 +61,7 @@ public class PosterRenderer
         byte[] result;
         try
         {
-            result = Render(source, title, status, targetWidth);
+            result = Render(source, title, badge, targetWidth);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -109,7 +104,7 @@ public class PosterRenderer
         return data;
     }
 
-    private byte[] Render(byte[]? source, string title, int? status, int width)
+    private byte[] Render(byte[]? source, string title, PosterBadge? badge, int width)
     {
         var height = width * 3 / 2;
         using var surface = SKSurface.Create(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul))
@@ -132,9 +127,9 @@ public class PosterRenderer
             DrawCenteredText(canvas, title, width / 2f, height / 2f, width * 0.08f, width * 0.85f, SKColors.White);
         }
 
-        if (status.HasValue && Badge(status.Value) is { } badge)
+        if (badge is not null)
         {
-            DrawBadge(canvas, width, height, badge.Text, badge.Color, status.Value);
+            DrawBadge(canvas, width, height, badge);
         }
 
         using var snapshot = surface.Snapshot();
@@ -142,82 +137,148 @@ public class PosterRenderer
         return data.ToArray();
     }
 
-    private void DrawBadge(SKCanvas canvas, int width, int height, string text, SKColor color, int status)
+    // Icon on a colored disc, label and progress bar, over a gradient that keeps them readable on any poster.
+    // Sized to be read from across the room on a TV.
+    private void DrawBadge(SKCanvas canvas, int width, int height, PosterBadge badge)
     {
-        var bandHeight = Math.Max(18f, height * 0.085f);
-        var band = SKRect.Create(0, height - bandHeight, width, bandHeight);
+        var (text, color) = Style(badge);
+        var margin = width * 0.05f;
+        var disc = width * 0.135f;
+        var bar = badge.Percent is null ? 0f : Math.Max(3f, width * 0.024f);
+        var cy = height - margin - (bar > 0 ? bar + (margin * 0.7f) : 0) - (disc / 2);
 
-        using var fill = new SKPaint { Color = color.WithAlpha(235), IsAntialias = true };
-        canvas.DrawRect(band, fill);
+        var top = cy - (disc * 1.9f);
+        using (var shader = SKShader.CreateLinearGradient(
+            new SKPoint(0, top),
+            new SKPoint(0, height),
+            new[] { SKColors.Black.WithAlpha(0), SKColors.Black.WithAlpha(190), SKColors.Black.WithAlpha(235) },
+            new[] { 0f, 0.5f, 1f },
+            SKShaderTileMode.Clamp))
+        using (var scrim = new SKPaint { Shader = shader })
+        {
+            canvas.DrawRect(SKRect.Create(0, top, width, height - top), scrim);
+        }
 
-        // Icon: "+" for requestable, clock for requested, arrow for downloading, check for available.
-        var iconSize = bandHeight * 0.5f;
-        var typeface = GetTypeface();
-        using var font = typeface is null ? null : new SKFont(typeface, bandHeight * 0.46f) { Embolden = typeface.FontStyle.Weight < 600 };
-        var hasText = font is not null && font.ContainsGlyphs(text);
-        var textWidth = hasText ? font!.MeasureText(text) : 0f;
-        var gap = hasText ? bandHeight * 0.3f : 0f;
-        var totalWidth = iconSize + gap + textWidth;
-        var x = (width - totalWidth) / 2f;
-        var cy = band.MidY;
+        using var fill = new SKPaint { Color = color, IsAntialias = true };
+        canvas.DrawCircle(margin + (disc / 2), cy, disc / 2, fill);
+        var iconSize = disc * 0.5f;
+        DrawIcon(canvas, badge.State, SKRect.Create(margin + ((disc - iconSize) / 2), cy - (iconSize / 2), iconSize, iconSize), disc * 0.085f);
 
+        if (GetTypeface() is { } typeface)
+        {
+            using var font = new SKFont(typeface, width * 0.082f) { Embolden = typeface.FontStyle.Weight < 600 };
+            if (font.ContainsGlyphs(text))
+            {
+                var x = margin + disc + (width * 0.03f);
+                var available = width - margin - x;
+                var measured = font.MeasureText(text);
+                if (measured > available)
+                {
+                    font.Size *= available / measured;
+                }
+
+                using var textPaint = new SKPaint { Color = SKColors.White, IsAntialias = true };
+                font.GetFontMetrics(out var metrics);
+                canvas.DrawText(text, x, cy - ((metrics.Ascent + metrics.Descent) / 2), SKTextAlign.Left, font, textPaint);
+            }
+        }
+
+        if (badge.Percent is { } percent)
+        {
+            var track = SKRect.Create(margin, height - margin - bar, width - (2 * margin), bar);
+            using var trackPaint = new SKPaint { Color = SKColors.White.WithAlpha(70), IsAntialias = true };
+            canvas.DrawRoundRect(track, bar / 2, bar / 2, trackPaint);
+            if (percent > 0)
+            {
+                var done = SKRect.Create(track.Left, track.Top, Math.Max(bar, track.Width * percent / 100f), bar);
+                using var donePaint = new SKPaint { Color = badge.State == BadgeState.Paused ? new SKColor(0xd4, 0xd4, 0xd8) : color, IsAntialias = true };
+                canvas.DrawRoundRect(done, bar / 2, bar / 2, donePaint);
+            }
+        }
+    }
+
+    private static void DrawIcon(SKCanvas canvas, BadgeState state, SKRect icon, float strokeWidth)
+    {
         using var stroke = new SKPaint
         {
             Color = SKColors.White,
             IsAntialias = true,
             Style = SKPaintStyle.Stroke,
-            StrokeWidth = Math.Max(2f, bandHeight * 0.09f),
+            StrokeWidth = Math.Max(1.5f, strokeWidth),
             StrokeCap = SKStrokeCap.Round,
             StrokeJoin = SKStrokeJoin.Round
         };
-        var icon = SKRect.Create(x, cy - (iconSize / 2), iconSize, iconSize);
-        using (var path = new SKPath())
+        using var path = new SKPath();
+
+        // Points are given in a 0-1 box.
+        float X(float v) => icon.Left + (icon.Width * v);
+        float Y(float v) => icon.Top + (icon.Height * v);
+        void Line(params float[] points)
         {
-            switch (status)
+            path.MoveTo(X(points[0]), Y(points[1]));
+            for (var i = 2; i < points.Length; i += 2)
             {
-                case (int)MediaStatus.Pending:
-                    canvas.DrawCircle(icon.MidX, icon.MidY, iconSize / 2, stroke);
-                    path.MoveTo(icon.MidX, icon.Top + (iconSize * 0.22f));
-                    path.LineTo(icon.MidX, icon.MidY);
-                    path.LineTo(icon.MidX + (iconSize * 0.22f), icon.MidY + (iconSize * 0.15f));
-                    break;
-                case (int)MediaStatus.Processing:
-                    path.MoveTo(icon.MidX, icon.Top);
-                    path.LineTo(icon.MidX, icon.Bottom);
-                    path.MoveTo(icon.Left + (iconSize * 0.15f), icon.MidY + (iconSize * 0.1f));
-                    path.LineTo(icon.MidX, icon.Bottom);
-                    path.LineTo(icon.Right - (iconSize * 0.15f), icon.MidY + (iconSize * 0.1f));
-                    break;
-                case StalledBadge:
-                    // Exclamation mark.
-                    path.MoveTo(icon.MidX, icon.Top);
-                    path.LineTo(icon.MidX, icon.Top + (iconSize * 0.62f));
-                    path.MoveTo(icon.MidX, icon.Bottom - (iconSize * 0.05f));
-                    path.LineTo(icon.MidX, icon.Bottom);
-                    break;
-                case (int)MediaStatus.Available:
-                    path.MoveTo(icon.Left, icon.MidY);
-                    path.LineTo(icon.Left + (iconSize * 0.38f), icon.Bottom - (iconSize * 0.12f));
-                    path.LineTo(icon.Right, icon.Top + (iconSize * 0.1f));
-                    break;
-                default:
-                    path.MoveTo(icon.MidX, icon.Top);
-                    path.LineTo(icon.MidX, icon.Bottom);
-                    path.MoveTo(icon.Left, icon.MidY);
-                    path.LineTo(icon.Right, icon.MidY);
-                    break;
+                path.LineTo(X(points[i]), Y(points[i + 1]));
             }
-
-            canvas.DrawPath(path, stroke);
         }
 
-        if (hasText)
+        switch (state)
         {
-            using var textPaint = new SKPaint { Color = SKColors.White, IsAntialias = true };
-            font!.GetFontMetrics(out var metrics);
-            var baseline = cy - ((metrics.Ascent + metrics.Descent) / 2);
-            canvas.DrawText(text, icon.Right + gap, baseline, SKTextAlign.Left, font, textPaint);
+            case BadgeState.Requested:
+                // Clock.
+                canvas.DrawCircle(icon.MidX, icon.MidY, icon.Width / 2, stroke);
+                Line(0.5f, 0.22f, 0.5f, 0.52f, 0.7f, 0.64f);
+                break;
+            case BadgeState.Downloading:
+                // Arrow down.
+                Line(0.5f, 0, 0.5f, 1);
+                Line(0.12f, 0.62f, 0.5f, 1, 0.88f, 0.62f);
+                break;
+            case BadgeState.Queued:
+                // List.
+                Line(0, 0.15f, 1, 0.15f);
+                Line(0, 0.5f, 1, 0.5f);
+                Line(0, 0.85f, 0.55f, 0.85f);
+                break;
+            case BadgeState.Paused:
+                Line(0.25f, 0.08f, 0.25f, 0.92f);
+                Line(0.75f, 0.08f, 0.75f, 0.92f);
+                break;
+            case BadgeState.Searching:
+                // Magnifier.
+                canvas.DrawCircle(X(0.42f), Y(0.42f), icon.Width * 0.4f, stroke);
+                Line(0.72f, 0.72f, 1, 1);
+                break;
+            case BadgeState.Importing:
+                // Arrow into a tray.
+                Line(0.5f, 0, 0.5f, 0.62f);
+                Line(0.24f, 0.38f, 0.5f, 0.64f, 0.76f, 0.38f);
+                Line(0, 0.62f, 0, 1, 1, 1, 1, 0.62f);
+                break;
+            case BadgeState.Unreleased:
+                // Calendar.
+                canvas.DrawRect(SKRect.Create(X(0.04f), Y(0.14f), icon.Width * 0.92f, icon.Height * 0.84f), stroke);
+                Line(0.04f, 0.44f, 0.96f, 0.44f);
+                Line(0.3f, 0, 0.3f, 0.14f);
+                Line(0.7f, 0, 0.7f, 0.14f);
+                break;
+            case BadgeState.Stalled:
+                // Exclamation mark.
+                Line(0.5f, 0, 0.5f, 0.6f);
+                Line(0.5f, 0.97f, 0.5f, 0.98f);
+                break;
+            case BadgeState.Available:
+                // Check mark.
+                Line(0, 0.54f, 0.36f, 0.88f, 1, 0.14f);
+                break;
+            default:
+                // Plus.
+                Line(0.5f, 0, 0.5f, 1);
+                Line(0, 0.5f, 1, 0.5f);
+                break;
         }
+
+        canvas.DrawPath(path, stroke);
     }
 
     private void DrawCenteredText(SKCanvas canvas, string text, float cx, float cy, float size, float maxWidth, SKColor color)
@@ -289,15 +350,19 @@ public class PosterRenderer
         return _typeface;
     }
 
-    private static (string Text, SKColor Color)? Badge(int status) => status switch
+    private static (string Text, SKColor Color) Style(PosterBadge badge) => badge.State switch
     {
-        (int)MediaStatus.Unknown or (int)MediaStatus.Deleted => ("REQUEST", new SKColor(0x63, 0x66, 0xf1)),
-        (int)MediaStatus.Pending => ("REQUESTED", new SKColor(0xd9, 0x77, 0x06)),
-        (int)MediaStatus.Processing => ("DOWNLOADING", new SKColor(0x25, 0x63, 0xeb)),
-        (int)MediaStatus.PartiallyAvailable => ("REQUEST MORE", new SKColor(0x63, 0x66, 0xf1)),
-        (int)MediaStatus.Available => ("AVAILABLE", new SKColor(0x16, 0xa3, 0x4a)),
-        StalledBadge => ("STALLED", new SKColor(0xdc, 0x26, 0x26)),
-        _ => null
+        BadgeState.Request => ("Request", new SKColor(0x4f, 0x46, 0xe5)),
+        BadgeState.RequestMore => ("Request more", new SKColor(0x4f, 0x46, 0xe5)),
+        BadgeState.Requested => ("Requested", new SKColor(0xb4, 0x53, 0x09)),
+        BadgeState.Downloading => (badge.Percent is { } p ? string.Create(CultureInfo.InvariantCulture, $"Downloading {p}%") : "Downloading", new SKColor(0x25, 0x63, 0xeb)),
+        BadgeState.Queued => ("Queued", new SKColor(0x52, 0x52, 0x5b)),
+        BadgeState.Paused => ("Paused", new SKColor(0x52, 0x52, 0x5b)),
+        BadgeState.Searching => ("Searching", new SKColor(0x52, 0x52, 0x5b)),
+        BadgeState.Importing => ("Importing", new SKColor(0x0f, 0x76, 0x6e)),
+        BadgeState.Unreleased => ("Not released", new SKColor(0x52, 0x52, 0x5b)),
+        BadgeState.Stalled => ("Stalled", new SKColor(0xdc, 0x26, 0x26)),
+        _ => ("Available", new SKColor(0x15, 0x80, 0x3d))
     };
 
     private async Task<byte[]?> DownloadAsync(string url, CancellationToken cancellationToken)

@@ -6,7 +6,7 @@
 
 ![Jellyfin 12.x](https://img.shields.io/badge/Jellyfin-12.x-00a4dc?style=flat-square&logo=jellyfin&logoColor=white)
 ![Jellyfin 10.11.x](https://img.shields.io/badge/Jellyfin-10.11.x-00a4dc?style=flat-square&logo=jellyfin&logoColor=white)
-![Version 1.3.0](https://img.shields.io/badge/version-1.3.0-4f46e5?style=flat-square)
+![Version 1.4.0](https://img.shields.io/badge/version-1.4.0-4f46e5?style=flat-square)
 ![Works with Jellyseerr, Overseerr and Seerr](https://img.shields.io/badge/works%20with-Jellyseerr%20%C2%B7%20Overseerr%20%C2%B7%20Seerr-4f46e5?style=flat-square)
 
 [What users get](#what-users-get) ·
@@ -54,12 +54,16 @@ Posters carry a badge that updates as Jellyseerr does its job:
 
 | Badge | Meaning |
 |---|---|
-| `+ REQUEST` | Not requested yet |
-| `REQUESTED` | Waiting for approval or a download |
-| `DOWNLOADING` | On its way |
-| `STALLED` | The download looks stuck (see below) |
-| `REQUEST MORE` | Some seasons are missing |
-| `AVAILABLE` | Ready to watch (shown per season) |
+| **Request** | Not requested yet |
+| **Requested** | Waiting for approval |
+| **Searching** | Approved; Radarr or Sonarr is looking for a release |
+| **Not released** | Approved, but not out yet |
+| **Queued**, **Paused** | Waiting or paused in the download client |
+| **Downloading 45%** | On its way, with a progress bar (in steps of 5%) |
+| **Importing** | Downloaded, being added to the library |
+| **Stalled** | The download looks stuck (see below) |
+| **Request more** | Some seasons are missing |
+| **Available** | Ready to watch (shown per season) |
 
 ### 4. Downloads, and stalled ones
 Requested titles show how their download is going: progress and time left from Radarr or Sonarr, or *Queued*,
@@ -92,6 +96,16 @@ Jellyfin web's home page gets three more rows, below Jellyfin's own sections: **
 their status badge and open their request page. Titles already in the library get a check mark and open the
 library item, or can be left out. Each row links to the full list in Jellyseerr.
 
+### 6. Recommended for you
+Jellyfin web's home page also gets a **Recommended for you** row for each user, based on what they watched and liked
+(favorites) in Jellyfin. Each title says why it's there: *Because you watched The Matrix*. Titles they've already seen,
+started or liked are left out; unseen ones from the library are included with a check mark, unless turned off.
+At least half of the row is kept for titles that aren't in the library, which open their request page. When there aren't
+enough recommendations, as for a new user, the row is completed with popular titles (*Popular right now*).
+
+Recommendations are recalculated in the background after each movie or episode seen, and when a title is liked.
+You can make that every few titles, and count whole seasons or shows instead of episodes.
+
 ### In Jellyfin web
 A **Request** button replaces Play on these titles. It opens a dialog where missing seasons are already selected
 (or just the season you're looking at), with an optional **Standard / 4K** choice. Play and Shuffle are
@@ -108,8 +122,8 @@ hidden, since there's nothing to play yet.
 
    | Jellyfin | Zip |
    |---|---|
-   | 12.x | `jellyseerr-requester_1.3.0.0_jf12.zip` |
-   | 10.11.x | `jellyseerr-requester_1.3.0.0_jf10.11.zip` |
+   | 12.x | `jellyseerr-requester_1.4.0.0_jf12.zip` |
+   | 10.11.x | `jellyseerr-requester_1.4.0.0_jf10.11.zip` |
 
 3. **Stop Jellyfin.** Extract `Jellyfin.Plugin.JellyseerrRequester.dll` into
    `<jellyfin config>/plugins/JellyseerrRequester/`, replacing any older copy. In Docker that's usually
@@ -174,6 +188,16 @@ Use **Test connection** again after changing the URL or key.
 | Leave out titles that are already in the library | Off. When off, they show with a check mark and open the library item |
 | Downloads row on the home page | On. Web only; restart Jellyfin after turning it on or off. Users see their own requests unless they can view all requests in Jellyseerr |
 
+**Recommendations**
+
+| Setting | Default |
+|---|---|
+| Recommended for you row on the home page | On. Web only; restart Jellyfin after turning it on or off if no other web feature is on |
+| Recalculate after this many titles seen | 1 (after each one). Liking a title always recalculates |
+| For TV, count as one title seen | Each episode. Or each finished season, or each finished show |
+| Titles in the row | 20 |
+| Only recommend titles that aren't in the library | Off |
+
 **Downloads**
 
 | Setting | Default |
@@ -198,7 +222,7 @@ Use **Test connection** again after changing the URL or key.
 
 ### Child mode
 A user in child mode only sees and requests titles whose TMDB age rating is at or below their age. Titles above it
-are left out of their search results and of the Trending and Popular home page rows (as are unrated ones, unless
+are left out of their search results and of the Recommended, Trending and Popular home page rows (as are unrated ones, unless
 *Refuse titles without an age rating* is off). Jellyseerr results carry no rating, so the plugin looks each one up;
 the first search for a term, or the first home page load, can take a few seconds longer. Titles whose rating isn't
 known in time (4 seconds for search, 8 for home rows) are left out until the next try. Ratings are cached for 12 hours.
@@ -271,6 +295,16 @@ cached for 10 minutes on the server.
 </details>
 
 <details>
+<summary><b>No Recommended for you row</b></summary>
+<br>
+
+Reload the page, bypassing the browser cache. If every title says *Popular right now*, the user hasn't watched or liked a
+title that has a TMDB id in Jellyfin. Search the Jellyfin log for `recommendations for`: it says how many titles were
+used, and how many were found.
+
+</details>
+
+<details>
 <summary><b>No Request button in Jellyfin web</b></summary>
 <br>
 
@@ -297,6 +331,10 @@ flowchart LR
 - **Home page rows** come from Jellyseerr's `/api/v1/discover/trending`, `/discover/movies` and `/discover/tv`
   (the same in Seerr), are cached for 10 minutes, and are drawn by the web script with Jellyfin's own card styles.
   Cards use the same virtual ids as search results, so they open the same detail page and Request dialog.
+- **Recommendations** start from up to 15 titles the user liked or watched, recent ones counting more. Jellyseerr's
+  `/recommendations` and `/similar` lists for each are combined, and ranked by how many of those titles lead to them,
+  how well their genres match the user's, and their TMDB rating. Only TMDB ids are sent to Jellyseerr, never who
+  watched them. Results are kept per user in the plugin's data folder. Library titles need a TMDB id to count.
 - **Posters** come from TMDB. The badge is drawn with SkiaSharp, which Jellyfin already ships.
 - **Web script** (optional) is loaded through the
   [File Transformation](https://github.com/IAmParadox27/jellyfin-plugin-file-transformation) plugin when it's
@@ -330,6 +368,8 @@ src/Jellyfin.Plugin.JellyseerrRequester/
   Virtual/VirtualItemFilter.cs             hooks Jellyfin's API (search, details, images, favorites…)
   Virtual/RequesterService.cs              search and title caches, user linking, requests, item DTOs
   Virtual/PosterRenderer.cs                TMDB artwork and status badges
+  Virtual/PosterBadge.cs                   which badge a title gets
+  Recommendations/                         per-user recommendations: when to recalculate, ranking, storage
   Virtual/VirtualId.cs                     self-describing virtual item ids
   Api/                                     endpoints used by the web script and the settings page
   Injection/WebInjectionService.cs         web script injection

@@ -11,6 +11,7 @@ using Jellyfin.Plugin.JellyseerrRequester.Api;
 using Jellyfin.Plugin.JellyseerrRequester.Child;
 using Jellyfin.Plugin.JellyseerrRequester.Configuration;
 using Jellyfin.Plugin.JellyseerrRequester.Jellyseerr;
+using Jellyfin.Plugin.JellyseerrRequester.Recommendations;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities;
@@ -40,6 +41,7 @@ public class RequesterService
     private static readonly TimeSpan SearchCacheDuration = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan TitleCacheDuration = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan DiscoverCacheDuration = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan RecommendationsCacheDuration = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan DownloadsCacheDuration = TimeSpan.FromSeconds(45);
 
     // Age ratings hardly ever change; keep them long so child searches stay fast.
@@ -49,6 +51,7 @@ public class RequesterService
     private readonly IServerApplicationHost _host;
     private readonly ILibraryManager _libraryManager;
     private readonly ChildTagService _childTags;
+    private readonly RecommendationService _recommendations;
     private readonly ILogger<RequesterService> _logger;
 
     private readonly ConcurrentDictionary<string, (DateTime Expiry, Task<List<SearchItemDto>> Task)> _searchCache = new(StringComparer.OrdinalIgnoreCase);
@@ -57,6 +60,7 @@ public class RequesterService
     private readonly SemaphoreSlim _ratingLookups = new(6, 6);
     private readonly ConcurrentDictionary<string, (DateTime Expiry, Task<DiscoverResponseDto> Task)> _discoverCache = new();
     private readonly ConcurrentDictionary<string, (DateTime Expiry, Task<DiscoverResponseDto> Task)> _downloadsCache = new();
+    private readonly ConcurrentDictionary<Guid, (DateTime Expiry, (DateTime CalculatedAt, int Max, bool HideInLibrary, int? ChildMaxAge, bool BlockUnrated, string Country) For, DiscoverResponseDto Row)> _recommendationRows = new();
 
     /// <summary>
     /// Initializes a new instance of the <see cref="RequesterService"/> class.
@@ -65,13 +69,15 @@ public class RequesterService
     /// <param name="host">Server application host.</param>
     /// <param name="libraryManager">Library manager.</param>
     /// <param name="childTags">Child mode Jellyfin tagging.</param>
+    /// <param name="recommendations">Per-user recommendations.</param>
     /// <param name="logger">Logger.</param>
-    public RequesterService(JellyseerrClient client, IServerApplicationHost host, ILibraryManager libraryManager, ChildTagService childTags, ILogger<RequesterService> logger)
+    public RequesterService(JellyseerrClient client, IServerApplicationHost host, ILibraryManager libraryManager, ChildTagService childTags, RecommendationService recommendations, ILogger<RequesterService> logger)
     {
         _client = client;
         _host = host;
         _libraryManager = libraryManager;
         _childTags = childTags;
+        _recommendations = recommendations;
         _logger = logger;
     }
 
@@ -164,20 +170,27 @@ public class RequesterService
             (_, existing) => existing with { Item = MergeSearch(existing.Item, item) });
     }
 
-    private static VirtualId ToVirtualId(SearchItemDto item) =>
+    /// <summary>
+    /// Gets the virtual id of a Jellyseerr movie or show.
+    /// </summary>
+    /// <param name="item">Title.</param>
+    /// <returns>Virtual id.</returns>
+    public static VirtualId ToVirtualId(SearchItemDto item) =>
         new(item.MediaType == "movie" ? VirtualKind.Movie : VirtualKind.Series, item.Id);
 
     /// <summary>
     /// Finds the title in the Jellyfin library by TMDB id (Jellyseerr's availability sync can lag behind).
     /// </summary>
-    private Guid? FindInLibrary(SearchItemDto item)
+    private Guid? FindInLibrary(SearchItemDto item) => FindInLibrary(item.MediaType, item.Id);
+
+    private Guid? FindInLibrary(string mediaType, int tmdbId)
     {
         try
         {
             var query = new InternalItemsQuery
             {
-                IncludeItemTypes = new[] { item.MediaType == "movie" ? BaseItemKind.Movie : BaseItemKind.Series },
-                HasAnyProviderId = new Dictionary<string, string> { ["Tmdb"] = item.Id.ToString(CultureInfo.InvariantCulture) },
+                IncludeItemTypes = new[] { mediaType == "movie" ? BaseItemKind.Movie : BaseItemKind.Series },
+                HasAnyProviderId = new Dictionary<string, string> { ["Tmdb"] = tmdbId.ToString(CultureInfo.InvariantCulture) },
                 Recursive = true,
                 Limit = 1,
                 DtoOptions = new DtoOptions(false)
@@ -187,7 +200,7 @@ public class RequesterService
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Jellyseerr Requester: library lookup failed for TMDB {Id}", item.Id);
+            _logger.LogDebug(ex, "Jellyseerr Requester: library lookup failed for TMDB {Id}", tmdbId);
             return null;
         }
     }
@@ -257,18 +270,7 @@ public class RequesterService
                 }
 
                 CacheListedTitle(item);
-                dto.Results.Add(new DiscoverItemDto
-                {
-                    ItemId = (libraryId ?? ToVirtualId(item).ToGuid()).ToString("N"),
-                    InLibrary = libraryId is not null,
-                    TmdbId = item.Id,
-                    MediaType = item.MediaType,
-                    Title = item.Title,
-                    Year = item.Year,
-                    Status = item.Status,
-                    ImageTag = libraryId is null ? ImageTag(item.PosterPath, BadgeStatus(item, null)) : null,
-                    PosterPath = item.PosterPath
-                });
+                dto.Results.Add(ToDiscoverItem(item, null, libraryId));
                 if (dto.Results.Count >= max)
                 {
                     break;
@@ -282,6 +284,151 @@ public class RequesterService
         }
 
         return dto;
+    }
+
+    private static DiscoverItemDto ToDiscoverItem(SearchItemDto item, TvDetailsDto? tv, Guid? libraryId) => new()
+    {
+        ItemId = (libraryId ?? ToVirtualId(item).ToGuid()).ToString("N"),
+        InLibrary = libraryId is not null,
+        TmdbId = item.Id,
+        MediaType = item.MediaType,
+        Title = item.Title,
+        Year = item.Year,
+        Status = item.Status,
+        ImageTag = libraryId is null ? ImageTag(item.PosterPath, PosterBadge.For(item, tv)) : null,
+        PosterPath = item.PosterPath
+    };
+
+    // ------------------------------------------------------------------ recommendations
+
+    /// <summary>
+    /// Gets the current user's recommendations row. Which titles is worked out in the background (see
+    /// <see cref="RecommendationService"/>); their status is read now, so the badges are up to date.
+    /// </summary>
+    /// <param name="principal">Current Jellyfin user.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The row, completed with popular titles when there aren't enough (e.g. nothing watched yet).</returns>
+    public async Task<DiscoverResponseDto> RecommendationsAsync(ClaimsPrincipal principal, CancellationToken cancellationToken)
+    {
+        EnsureEnabledFor(principal);
+        if (!Guid.TryParse(principal.FindFirstValue(UserIdClaim), out var userId))
+        {
+            throw new JellyseerrException(StatusCodes.Status403Forbidden, "Could not identify the Jellyfin user.");
+        }
+
+        var row = new DiscoverResponseDto { List = "recommendations" };
+        if (!Config.ShowRecommendationsRow)
+        {
+            return row;
+        }
+
+        var (calculatedAt, titles) = await _recommendations.GetAsync(userId, TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+        var max = Math.Clamp(Config.RecommendationsItemCount, 1, 60);
+        var hideInLibrary = Config.RecommendationsHideInLibrary;
+        var isChild = ChildMaxAgeFor(principal) is not null;
+
+        // Settings are part of the key, so a change (a new age limit above all) applies at once.
+        var basis = (calculatedAt, max, hideInLibrary, ChildMaxAgeFor(principal), Config.ChildBlockUnrated, Config.RatingCountry);
+        if (_recommendationRows.TryGetValue(userId, out var cached) && cached.Expiry > DateTime.UtcNow && cached.For == basis)
+        {
+            return cached.Row;
+        }
+
+        // A few more than shown, in case some turn out to be blocked or gone; for a child, many can be above their age.
+        var wantedCount = isChild ? 100 : max + 5;
+        var wantedMissing = isChild ? 50 : ((max + 1) / 2) + 5;
+        var wanted = new List<(RecommendationService.RecommendedTitle Title, Guid? Library)>();
+        var missing = 0;
+        foreach (var t in titles)
+        {
+            if (wanted.Count >= wantedCount && missing >= wantedMissing)
+            {
+                break;
+            }
+
+            var library = FindInLibrary(t.MediaType, t.TmdbId);
+            if (library is null)
+            {
+                missing++;
+            }
+            else if (hideInLibrary || wanted.Count - missing >= wantedCount || _recommendations.IsKnown(userId, ToVirtualId(t.MediaType, t.TmdbId)))
+            {
+                continue;
+            }
+
+            wanted.Add((t, library));
+        }
+
+        using var gate = new SemaphoreSlim(6);
+        var items = await Task.WhenAll(wanted.Select(async t =>
+        {
+            await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var title = await GetTitleAsync(ToVirtualId(t.Title.MediaType, t.Title.TmdbId), cancellationToken).ConfigureAwait(false);
+                if (title.Item.Status == (int)MediaStatus.Blacklisted)
+                {
+                    return null;
+                }
+
+                var item = ToDiscoverItem(title.Item, title.Tv, t.Library);
+                item.Reason = (t.Title.BecauseLiked ? "Because you liked " : "Because you watched ") + t.Title.Because;
+                return item;
+            }
+            catch (JellyseerrException ex)
+            {
+                _logger.LogDebug("Jellyseerr Requester: skipping recommendation {Title}: {Message}", t.Title.Title, ex.Message);
+                return null;
+            }
+            finally
+            {
+                gate.Release();
+            }
+        })).ConfigureAwait(false);
+
+        var allowed = await FilterForChildAsync(principal, items.OfType<DiscoverItemDto>().ToList(), i => ToVirtualId(i.MediaType, i.TmdbId), TimeSpan.FromSeconds(8), cancellationToken).ConfigureAwait(false);
+        if (allowed.Count < max || allowed.Count(i => !i.InLibrary) * 2 < max)
+        {
+            // Not enough recommendations, or not enough that can be requested.
+            allowed = allowed.Concat(await PopularForAsync(principal, userId, allowed, cancellationToken).ConfigureAwait(false)).ToList();
+        }
+
+        row.Results.AddRange(RecommendationScorer.Mix(allowed, i => i.InLibrary, max));
+
+        if (calculatedAt != default)
+        {
+            _recommendationRows[userId] = (DateTime.UtcNow + RecommendationsCacheDuration, basis, row);
+        }
+
+        return row;
+    }
+
+    // Popular movies and shows in turn, that aren't in the library, seen, or already in the row.
+    private async Task<List<DiscoverItemDto>> PopularForAsync(ClaimsPrincipal principal, Guid userId, List<DiscoverItemDto> row, CancellationToken cancellationToken)
+    {
+        async Task<List<DiscoverItemDto>> ListAsync(string list)
+        {
+            try
+            {
+                return (await DiscoverAsync(list).ConfigureAwait(false)).Results;
+            }
+            catch (Exception ex) when (ex is JellyseerrException or OperationCanceledException)
+            {
+                _logger.LogDebug("Jellyseerr Requester: no popular {List} to complete recommendations: {Message}", list, ex.Message);
+                return new List<DiscoverItemDto>();
+            }
+        }
+
+        var lists = await Task.WhenAll(ListAsync("movies"), ListAsync("tv")).ConfigureAwait(false);
+        var seen = row.Select(i => ToVirtualId(i.MediaType, i.TmdbId)).ToHashSet();
+        var popular = lists
+            .SelectMany(l => l.Select((item, rank) => (item, rank)))
+            .OrderBy(i => i.rank)
+            .Select(i => i.item)
+            .Where(i => !i.InLibrary && seen.Add(ToVirtualId(i.MediaType, i.TmdbId)) && !_recommendations.HasSeen(userId, ToVirtualId(i.MediaType, i.TmdbId)))
+            .Select(i => i.WithReason("Popular right now"))
+            .ToList();
+        return await FilterForChildAsync(principal, popular, i => ToVirtualId(i.MediaType, i.TmdbId), TimeSpan.FromSeconds(8), cancellationToken).ConfigureAwait(false);
     }
 
     // ------------------------------------------------------------------ titles
@@ -927,6 +1074,7 @@ public class RequesterService
         _searchCache.Clear();
         _discoverCache.Clear();
         _downloadsCache.Clear();
+        _recommendationRows.Clear();
     }
 
     private void MarkRequested(VirtualId id, List<int>? seasons, bool approved)
@@ -955,6 +1103,7 @@ public class RequesterService
         _searchCache.Clear();
         _discoverCache.Clear();
         _downloadsCache.Clear();
+        _recommendationRows.Clear();
     }
 
     // ------------------------------------------------------------------ Jellyfin DTOs
@@ -973,7 +1122,7 @@ public class RequesterService
         var id = new VirtualId(isMovie ? VirtualKind.Movie : VirtualKind.Series, item.Id);
         var status = EffectiveStatus(item, tv);
 
-        var dto = BaseDto(id, item.Title, status, BadgeStatus(item, tv), item.PosterPath, item.BackdropPath);
+        var dto = BaseDto(id, item.Title, status, PosterBadge.For(item, tv), item.PosterPath, item.BackdropPath);
         dto.Type = isMovie ? BaseItemKind.Movie : BaseItemKind.Series;
         dto.IsFolder = !isMovie;
         dto.ProductionYear = int.TryParse(item.Year, NumberStyles.Integer, CultureInfo.InvariantCulture, out var year) ? year : null;
@@ -998,20 +1147,21 @@ public class RequesterService
     /// </summary>
     /// <param name="series">Series item.</param>
     /// <param name="season">Season.</param>
+    /// <param name="tv">TV details the season is from.</param>
     /// <param name="cannotRequestReason">Why the current user cannot request, if applicable.</param>
     /// <returns>The season DTO.</returns>
-    public BaseItemDto ToSeasonDto(SearchItemDto series, SeasonDto season, string? cannotRequestReason)
+    public BaseItemDto ToSeasonDto(SearchItemDto series, SeasonDto season, TvDetailsDto? tv, string? cannotRequestReason)
     {
         var seriesId = new VirtualId(VirtualKind.Series, series.Id);
         var id = new VirtualId(VirtualKind.Season, series.Id, season.SeasonNumber);
-        var dto = BaseDto(id, season.Name, season.Status, season.Status, season.PosterPath ?? series.PosterPath, series.BackdropPath);
+        var dto = BaseDto(id, season.Name, season.Status, PosterBadge.ForSeason(series, tv, season), season.PosterPath ?? series.PosterPath, series.BackdropPath);
         dto.Type = BaseItemKind.Season;
         dto.IsFolder = true;
         dto.IndexNumber = season.SeasonNumber;
         dto.SeriesId = seriesId.ToGuid();
         dto.SeriesName = series.Title;
         dto.ParentId = seriesId.ToGuid();
-        dto.SeriesPrimaryImageTag = ImageTag(series.PosterPath, BadgeStatus(series, null));
+        dto.SeriesPrimaryImageTag = ImageTag(series.PosterPath, PosterBadge.For(series, tv));
         dto.PremiereDate = ParseDate(season.AirDate);
         dto.ProductionYear = dto.PremiereDate?.Year;
         dto.ChildCount = season.EpisodeCount;
@@ -1046,16 +1196,7 @@ public class RequesterService
         return item.Status;
     }
 
-    /// <summary>
-    /// Status drawn on the poster: like <see cref="EffectiveStatus"/>, but a stalled download gets its own badge.
-    /// </summary>
-    /// <param name="item">Title.</param>
-    /// <param name="tv">TV details, if loaded.</param>
-    /// <returns>Media status, or <see cref="PosterRenderer.StalledBadge"/>.</returns>
-    public static int BadgeStatus(SearchItemDto item, TvDetailsDto? tv) =>
-        item.Download?.Stale == true ? PosterRenderer.StalledBadge : EffectiveStatus(item, tv);
-
-    private BaseItemDto BaseDto(VirtualId id, string name, int status, int badge, string? posterPath, string? backdropPath)
+    private BaseItemDto BaseDto(VirtualId id, string name, int status, PosterBadge? badge, string? posterPath, string? backdropPath)
     {
         var guid = id.ToGuid();
         var tag = ImageTag(posterPath, badge);
@@ -1068,7 +1209,7 @@ public class RequesterService
             LocationType = LocationType.Virtual,
             MediaType = MediaType.Unknown,
             ImageTags = new Dictionary<ImageType, string> { [ImageType.Primary] = tag },
-            BackdropImageTags = string.IsNullOrEmpty(backdropPath) ? Array.Empty<string>() : new[] { ImageTag(backdropPath, 0) },
+            BackdropImageTags = string.IsNullOrEmpty(backdropPath) ? Array.Empty<string>() : new[] { ImageTag(backdropPath, null) },
             PrimaryImageAspectRatio = 2.0 / 3.0,
             CanDelete = false,
             CanDownload = false,
@@ -1091,15 +1232,15 @@ public class RequesterService
     };
 
     /// <summary>
-    /// Builds an image tag that changes with status, so clients refetch posters when the badge changes.
+    /// Builds an image tag that changes with the badge, so clients refetch posters when it does.
     /// </summary>
     /// <param name="path">TMDB image path.</param>
-    /// <param name="status">Media status.</param>
+    /// <param name="badge">Badge drawn on the image, if any.</param>
     /// <returns>Image tag.</returns>
-    public static string ImageTag(string? path, int status)
+    public static string ImageTag(string? path, PosterBadge? badge)
     {
         var badges = Config.BadgePosters ? "b" : "n";
-        return string.Create(CultureInfo.InvariantCulture, $"jsr{status}{badges}{(uint)(path ?? string.Empty).GetHashCode(StringComparison.Ordinal):x8}");
+        return string.Create(CultureInfo.InvariantCulture, $"jsr2{badge?.Tag}{badges}{(uint)(path ?? string.Empty).GetHashCode(StringComparison.Ordinal):x8}");
     }
 
     /// <summary>

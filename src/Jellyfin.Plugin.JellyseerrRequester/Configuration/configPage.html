@@ -105,7 +105,7 @@
                         <div class="checkboxContainer">
                             <label>
                                 <input is="emby-checkbox" type="checkbox" id="BadgePosters" />
-                                <span>Show the status on posters (Request, Requested, Downloading, Stalled)</span>
+                                <span>Show the status on posters (Request, Requested, Downloading with its progress, Stalled…)</span>
                             </label>
                         </div>
                         <div class="checkboxContainer">
@@ -211,6 +211,38 @@
                     </div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label>
+                            <input is="emby-checkbox" type="checkbox" id="ShowRecommendationsRow" />
+                            <span>Add a Recommended for you row to the home page</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">For each user, based on the movies and shows they watched and liked (favorites) in Jellyfin. Titles they've already seen are left out. Completed with popular titles when there aren't enough, for example for a new user.</div>
+                    </div>
+                    <div id="recommendationsOptions" class="jsr-group">
+                        <div class="inputContainer">
+                            <input is="emby-input" type="number" id="RecommendationsEvery" min="1" max="100" label="Recalculate after this many titles seen" />
+                            <div class="fieldDescription">1 recalculates after each movie or TV title seen. Liking a title always recalculates. Takes a few seconds, in the background.</div>
+                        </div>
+                        <div class="selectContainer">
+                            <select is="emby-select" id="RecommendationsTvUnit" label="For TV, count as one title seen">
+                                <option value="episode">Each episode</option>
+                                <option value="season">Each finished season</option>
+                                <option value="series">Each finished show</option>
+                            </select>
+                            <div class="fieldDescription">A season or show is finished when every episode in the library has been watched.</div>
+                        </div>
+                        <div class="inputContainer">
+                            <input is="emby-input" type="number" id="RecommendationsItemCount" min="1" max="60" label="Titles in the row" />
+                            <div class="fieldDescription">Between 1 and 60.</div>
+                        </div>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label>
+                                <input is="emby-checkbox" type="checkbox" id="RecommendationsHideInLibrary" />
+                                <span>Only recommend titles that aren't in the library</span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription">When off, unseen library titles are recommended too, with a check mark. At least half of the row is kept for titles to request.</div>
+                        </div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label>
                             <input is="emby-checkbox" type="checkbox" id="ShowDiscoverRows" />
                             <span>Add Trending, Popular Movies and Popular TV Shows rows to the home page</span>
                         </label>
@@ -247,7 +279,8 @@
             var pluginId = '980e2692-ff98-45ad-9eb2-0df748ceb82e';
             var page = document.querySelector('#JellyseerrRequesterConfigPage');
             var textFields = ['JellyseerrUrl', 'ApiKey', 'PublicJellyseerrUrl', 'ChildJellyfinTags', 'ChildArrTags'];
-            var boolFields = ['InjectIntoSearch', 'HideAvailable', 'BadgePosters', 'ShowHintInOverview', 'InjectClientScript', 'AllowUnlinkedUsers', 'Enable4K', 'ShowDiscoverRows', 'DiscoverHideInLibrary', 'ShowDownloadsRow', 'ChildBlockUnrated'];
+            var boolFields = ['InjectIntoSearch', 'HideAvailable', 'BadgePosters', 'ShowHintInOverview', 'InjectClientScript', 'AllowUnlinkedUsers', 'Enable4K', 'ShowDiscoverRows', 'DiscoverHideInLibrary', 'ShowDownloadsRow', 'ChildBlockUnrated', 'ShowRecommendationsRow', 'RecommendationsHideInLibrary'];
+            var recommendationsOptionIds = ['RecommendationsEvery', 'RecommendationsTvUnit', 'RecommendationsItemCount', 'RecommendationsHideInLibrary'];
             var discoverOptionIds = ['DiscoverItemCount', 'DiscoverHideInLibrary'];
             var searchOptionIds = ['MaxResults', 'HideAvailable', 'BadgePosters', 'ShowHintInOverview'];
             var savedClientScript = null;
@@ -272,9 +305,15 @@
                 discoverOptionIds.forEach(function (id) { el(id).disabled = !on; });
             }
 
+            function syncRecommendationsOptions() {
+                var on = el('ShowRecommendationsRow').checked;
+                el('recommendationsOptions').classList.toggle('jsr-off', !on);
+                recommendationsOptionIds.forEach(function (id) { el(id).disabled = !on; });
+            }
+
             // The web script is loaded at startup when either web feature is on.
             function needsClientScript() {
-                return el('InjectClientScript').checked || el('ShowDiscoverRows').checked || el('ShowDownloadsRow').checked;
+                return el('InjectClientScript').checked || el('ShowDiscoverRows').checked || el('ShowDownloadsRow').checked || el('ShowRecommendationsRow').checked;
             }
 
             function syncRestartNotice() {
@@ -415,8 +454,12 @@
                     el('MaxResults').value = config.MaxResults || 20;
                     el('StaleAfterHours').value = config.StaleAfterHours || 24;
                     el('DiscoverItemCount').value = config.DiscoverItemCount || 20;
-                    savedClientScript = !!config.InjectClientScript || !!config.ShowDiscoverRows || !!config.ShowDownloadsRow;
+                    el('RecommendationsEvery').value = config.RecommendationsEvery || 1;
+                    el('RecommendationsTvUnit').value = config.RecommendationsTvUnit || 'episode';
+                    el('RecommendationsItemCount').value = config.RecommendationsItemCount || 20;
+                    savedClientScript = !!config.InjectClientScript || !!config.ShowDiscoverRows || !!config.ShowDownloadsRow || !!config.ShowRecommendationsRow;
                     syncSearchOptions();
+                    syncRecommendationsOptions();
                     syncDiscoverOptions();
                     syncRestartNotice();
                     setStatus('idle', '');
@@ -435,6 +478,10 @@
                 syncDiscoverOptions();
                 syncRestartNotice();
             });
+            el('ShowRecommendationsRow').addEventListener('change', function () {
+                syncRecommendationsOptions();
+                syncRestartNotice();
+            });
             el('btnTestConnection').addEventListener('click', testConnection);
             el('userList').addEventListener('change', function (e) {
                 if (e.target.classList.contains('jsr-user')) {
@@ -451,6 +498,9 @@
                     config.MaxResults = Math.min(100, Math.max(1, parseInt(el('MaxResults').value, 10) || 20));
                     config.StaleAfterHours = Math.min(720, Math.max(1, parseInt(el('StaleAfterHours').value, 10) || 24));
                     config.DiscoverItemCount = Math.min(60, Math.max(1, parseInt(el('DiscoverItemCount').value, 10) || 20));
+                    config.RecommendationsEvery = Math.min(100, Math.max(1, parseInt(el('RecommendationsEvery').value, 10) || 1));
+                    config.RecommendationsTvUnit = el('RecommendationsTvUnit').value || 'episode';
+                    config.RecommendationsItemCount = Math.min(60, Math.max(1, parseInt(el('RecommendationsItemCount').value, 10) || 20));
                     config.DisabledUserIds = readDisabledUserIds();
                     disabledUserIds = config.DisabledUserIds;
                     config.ChildUsers = readChildUsers();
@@ -461,6 +511,8 @@
                         el('MaxResults').value = config.MaxResults;
                         el('StaleAfterHours').value = config.StaleAfterHours;
                         el('DiscoverItemCount').value = config.DiscoverItemCount;
+                        el('RecommendationsEvery').value = config.RecommendationsEvery;
+                        el('RecommendationsItemCount').value = config.RecommendationsItemCount;
                     });
                 });
                 return false;

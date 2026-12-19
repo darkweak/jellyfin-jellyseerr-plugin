@@ -374,7 +374,7 @@ public class VirtualItemFilter : IAsyncActionFilter
         {
             var season = title.Tv?.Seasons.FirstOrDefault(s => s.SeasonNumber == id.Season)
                 ?? throw new JellyseerrException(StatusCodes.Status404NotFound, "Season not found.");
-            return _service.ToSeasonDto(title.Item, season, reason);
+            return _service.ToSeasonDto(title.Item, season, title.Tv, reason);
         }
 
         var canRemove = title.Item.Download?.Stale == true && await _service.CanRemoveAsync(user, ct).ConfigureAwait(false);
@@ -386,7 +386,7 @@ public class VirtualItemFilter : IAsyncActionFilter
         var title = await _service.GetTitleAsync(id, ct).ConfigureAwait(false);
         var reason = await _service.GetCannotRequestReasonAsync(user, ct).ConfigureAwait(false)
             ?? RequesterService.ChildBlockReason(user, title.Item);
-        var seasons = (title.Tv?.Seasons ?? new List<SeasonDto>()).Select(s => _service.ToSeasonDto(title.Item, s, reason)).ToList();
+        var seasons = (title.Tv?.Seasons ?? new List<SeasonDto>()).Select(s => _service.ToSeasonDto(title.Item, s, title.Tv, reason)).ToList();
         return new QueryResult<BaseItemDto>(0, seasons.Count, seasons);
     }
 
@@ -465,11 +465,11 @@ public class VirtualItemFilter : IAsyncActionFilter
         if (imageType == ImageType.Primary)
         {
             var season = id.Kind == VirtualKind.Season ? title.Tv?.Seasons.FirstOrDefault(s => s.SeasonNumber == id.Season) : null;
-            var status = season?.Status ?? RequesterService.BadgeStatus(title.Item, title.Tv);
+            var badge = season is null ? PosterBadge.For(title.Item, title.Tv) : PosterBadge.ForSeason(title.Item, title.Tv, season);
             data = await _posters.GetPosterAsync(
                 season?.PosterPath ?? title.Item.PosterPath,
                 season?.Name ?? title.Item.Title,
-                Config.BadgePosters ? status : null,
+                Config.BadgePosters ? badge : null,
                 width,
                 ct).ConfigureAwait(false);
         }

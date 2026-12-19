@@ -45,6 +45,7 @@ public static class JellyseerrMapper
             Tagline = node["tagline"]?.GetValue<string>(),
             RuntimeMinutes = runtime,
             Genres = node["genres"]?.AsArray().Select(g => g?["name"]?.GetValue<string>()).OfType<string>().ToArray(),
+            GenreIds = GenreIds(node),
             Status = mediaInfo?["status"]?.GetValue<int>() ?? (int)MediaStatus.Unknown,
             Status4K = mediaInfo?["status4k"]?.GetValue<int>() ?? (int)MediaStatus.Unknown,
             MediaId = mediaInfo?["id"]?.GetValue<int>()
@@ -61,6 +62,16 @@ public static class JellyseerrMapper
         item.Download = DownloadAnalyzer.Analyze(mediaInfo, false, item.ReleaseDate);
         return item;
     }
+
+    /// <summary>
+    /// Reads TMDB genre ids, from a list result ("genreIds") or a details node ("genres").
+    /// </summary>
+    /// <param name="node">Jellyseerr JSON node.</param>
+    /// <returns>Genre ids.</returns>
+    public static int[] GenreIds(JsonNode? node)
+        => (node?["genreIds"] as JsonArray)?.Select(g => g?.GetValue<int>()).OfType<int>().ToArray()
+            ?? (node?["genres"] as JsonArray)?.Select(g => g?["id"]?.GetValue<int>()).OfType<int>().ToArray()
+            ?? System.Array.Empty<int>();
 
     /// <summary>
     /// Builds TV details with a per-season status, taking open requests into account.

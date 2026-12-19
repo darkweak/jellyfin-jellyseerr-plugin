@@ -97,6 +97,33 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool ShowDownloadsRow { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets a value indicating whether a "Recommended for you" row, based on what each user watched and liked,
+    /// is added to the Jellyfin web home page.
+    /// </summary>
+    public bool ShowRecommendationsRow { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets after how many titles seen a user's recommendations are recalculated (1 = after each one).
+    /// </summary>
+    public int RecommendationsEvery { get; set; } = 1;
+
+    /// <summary>
+    /// Gets or sets what counts as one TV title seen: "episode", "season" (its last unwatched episode)
+    /// or "series" (the whole show).
+    /// </summary>
+    public string RecommendationsTvUnit { get; set; } = "episode";
+
+    /// <summary>
+    /// Gets or sets the number of titles in the recommendations row.
+    /// </summary>
+    public int RecommendationsItemCount { get; set; } = 20;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether titles already in the Jellyfin library are left out of the recommendations.
+    /// </summary>
+    public bool RecommendationsHideInLibrary { get; set; }
+
+    /// <summary>
     /// Gets or sets the Jellyfin users the plugin is turned off for: no Jellyseerr titles in their search,
     /// no home page rows, no Request button, and the plugin's API refuses their calls.
     /// </summary>
@@ -158,7 +185,7 @@ public class PluginConfiguration : BasePluginConfiguration
     /// Whether the web client script is needed (Request button or home page rows).
     /// </summary>
     /// <returns>True when the script should be injected.</returns>
-    public bool NeedsClientScript() => InjectClientScript || ShowDiscoverRows || ShowDownloadsRow;
+    public bool NeedsClientScript() => InjectClientScript || ShowDiscoverRows || ShowDownloadsRow || ShowRecommendationsRow;
 }
 
 /// <summary>

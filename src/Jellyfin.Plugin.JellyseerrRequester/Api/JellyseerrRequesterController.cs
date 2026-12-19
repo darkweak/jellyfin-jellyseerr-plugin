@@ -72,6 +72,7 @@ public class JellyseerrRequesterController : ControllerBase
             RequestButton = config.InjectClientScript,
             DiscoverRows = config.ShowDiscoverRows,
             DownloadsRow = config.ShowDownloadsRow,
+            RecommendationsRow = config.ShowRecommendationsRow,
             PublicUrl = (string.IsNullOrWhiteSpace(config.PublicJellyseerrUrl) ? config.JellyseerrUrl : config.PublicJellyseerrUrl).TrimEnd('/')
         };
 
@@ -87,6 +88,7 @@ public class JellyseerrRequesterController : ControllerBase
             dto.RequestButton = false;
             dto.DiscoverRows = false;
             dto.DownloadsRow = false;
+            dto.RecommendationsRow = false;
             dto.Reason = RequesterService.DisabledMessage;
             return dto;
         }
@@ -141,6 +143,16 @@ public class JellyseerrRequesterController : ControllerBase
             RequesterService.EnsureEnabledFor(User);
             return _service.DiscoverAsync(User, list, cancellationToken);
         });
+
+    /// <summary>
+    /// Gets the current user's recommendations, based on what they watched and liked.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The row.</returns>
+    [HttpGet("Recommendations")]
+    [Authorize]
+    public Task<ActionResult<DiscoverResponseDto>> GetRecommendations(CancellationToken cancellationToken)
+        => Run(() => _service.RecommendationsAsync(User, cancellationToken));
 
     /// <summary>
     /// Gets the titles being downloaded, with their progress; stalled ones first.

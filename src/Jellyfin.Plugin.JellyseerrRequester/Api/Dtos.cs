@@ -42,6 +42,9 @@ public class ClientConfigDto
     /// <summary>Gets or sets a value indicating whether the Downloads row is added to the home page.</summary>
     public bool DownloadsRow { get; set; }
 
+    /// <summary>Gets or sets a value indicating whether the Recommended for you row is added to the home page.</summary>
+    public bool RecommendationsRow { get; set; }
+
     /// <summary>Gets or sets the age the user may request up to, when they're in child mode.</summary>
     public int? ChildMaxAge { get; set; }
 }
@@ -119,6 +122,21 @@ public class DiscoverItemDto
 
     /// <summary>Gets or sets who requested it (Downloads row only).</summary>
     public string? RequestedBy { get; set; }
+
+    /// <summary>Gets or sets why it's recommended, e.g. "Because you liked Dune" (recommendations only).</summary>
+    public string? Reason { get; set; }
+
+    /// <summary>
+    /// Copies the title with a reason, so it doesn't leak into the shared cache.
+    /// </summary>
+    /// <param name="reason">Why it's recommended.</param>
+    /// <returns>A shallow copy.</returns>
+    public DiscoverItemDto WithReason(string reason)
+    {
+        var copy = (DiscoverItemDto)MemberwiseClone();
+        copy.Reason = reason;
+        return copy;
+    }
 }
 
 /// <summary>
@@ -170,6 +188,10 @@ public class SearchItemDto
 
     /// <summary>Gets or sets the genres (details only).</summary>
     public string[]? Genres { get; set; }
+
+    /// <summary>Gets or sets the TMDB genre ids.</summary>
+    [JsonIgnore]
+    public int[] GenreIds { get; set; } = Array.Empty<int>();
 
     /// <summary>Gets or sets the TMDB vote average.</summary>
     public double? Rating { get; set; }

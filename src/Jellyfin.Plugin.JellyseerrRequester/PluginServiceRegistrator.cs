@@ -1,6 +1,7 @@
 using Jellyfin.Plugin.JellyseerrRequester.Child;
 using Jellyfin.Plugin.JellyseerrRequester.Injection;
 using Jellyfin.Plugin.JellyseerrRequester.Jellyseerr;
+using Jellyfin.Plugin.JellyseerrRequester.Recommendations;
 using Jellyfin.Plugin.JellyseerrRequester.Virtual;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
@@ -20,6 +21,8 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<JellyseerrClient>();
         serviceCollection.AddSingleton<ChildTagService>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<ChildTagService>());
+        serviceCollection.AddSingleton<RecommendationService>();
+        serviceCollection.AddHostedService(sp => sp.GetRequiredService<RecommendationService>());
         serviceCollection.AddSingleton<RequesterService>();
         serviceCollection.AddSingleton<PosterRenderer>();
         serviceCollection.AddScoped<VirtualItemFilter>();
