@@ -11,8 +11,10 @@ using Jellyfin.Plugin.JellyseerrRequester.Api;
 using Jellyfin.Plugin.JellyseerrRequester.Child;
 using Jellyfin.Plugin.JellyseerrRequester.Configuration;
 using Jellyfin.Plugin.JellyseerrRequester.Jellyseerr;
+using Jellyfin.Plugin.JellyseerrRequester.Localization;
 using Jellyfin.Plugin.JellyseerrRequester.Recommendations;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -42,7 +44,10 @@ public class RequesterService
     private static readonly TimeSpan TitleCacheDuration = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan DiscoverCacheDuration = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan RecommendationsCacheDuration = TimeSpan.FromMinutes(2);
-    private static readonly TimeSpan DownloadsCacheDuration = TimeSpan.FromSeconds(45);
+
+    // When Jellyseerr refuses to sync downloads on demand, its own sync (every minute) is all there is.
+    private static readonly TimeSpan SyncRetryAfter = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan SyncTime = TimeSpan.FromSeconds(1);
 
     // Age ratings hardly ever change; keep them long so child searches stay fast.
     private static readonly TimeSpan AgeRatingCacheDuration = TimeSpan.FromHours(12);
@@ -58,6 +63,10 @@ public class RequesterService
     private readonly ConcurrentDictionary<VirtualId, CachedTitle> _titles = new();
     private readonly ConcurrentDictionary<VirtualId, (DateTime Expiry, Task<int?> Age)> _ageRatings = new();
     private readonly SemaphoreSlim _ratingLookups = new(6, 6);
+    private readonly object _downloadSyncLock = new();
+    private DateTime _nextDownloadSync;
+    private DateTime _downloadsSyncedAt;
+    private Task _downloadSync = Task.CompletedTask;
     private readonly ConcurrentDictionary<string, (DateTime Expiry, Task<DiscoverResponseDto> Task)> _discoverCache = new();
     private readonly ConcurrentDictionary<string, (DateTime Expiry, Task<DiscoverResponseDto> Task)> _downloadsCache = new();
     private readonly ConcurrentDictionary<Guid, (DateTime Expiry, (DateTime CalculatedAt, int Max, bool HideInLibrary, int? ChildMaxAge, bool BlockUnrated, string Country) For, DiscoverResponseDto Row)> _recommendationRows = new();
@@ -67,17 +76,19 @@ public class RequesterService
     /// </summary>
     /// <param name="client">Jellyseerr client.</param>
     /// <param name="host">Server application host.</param>
+    /// <param name="serverConfiguration">Server configuration.</param>
     /// <param name="libraryManager">Library manager.</param>
     /// <param name="childTags">Child mode Jellyfin tagging.</param>
     /// <param name="recommendations">Per-user recommendations.</param>
     /// <param name="logger">Logger.</param>
-    public RequesterService(JellyseerrClient client, IServerApplicationHost host, ILibraryManager libraryManager, ChildTagService childTags, RecommendationService recommendations, ILogger<RequesterService> logger)
+    public RequesterService(JellyseerrClient client, IServerApplicationHost host, IServerConfigurationManager serverConfiguration, ILibraryManager libraryManager, ChildTagService childTags, RecommendationService recommendations, ILogger<RequesterService> logger)
     {
         _client = client;
         _host = host;
         _libraryManager = libraryManager;
         _childTags = childTags;
         _recommendations = recommendations;
+        Localizer.ServerLanguage = () => serverConfiguration.Configuration.UICulture;
         _logger = logger;
     }
 
@@ -227,7 +238,7 @@ public class RequesterService
     {
         if (list is not ("trending" or "movies" or "tv"))
         {
-            throw new JellyseerrException(StatusCodes.Status400BadRequest, "Unknown list.");
+            throw new JellyseerrException(StatusCodes.Status400BadRequest, Localizer.T("Unknown list."));
         }
 
         var now = DateTime.UtcNow;
@@ -295,7 +306,7 @@ public class RequesterService
         Title = item.Title,
         Year = item.Year,
         Status = item.Status,
-        ImageTag = libraryId is null ? ImageTag(item.PosterPath, PosterBadge.For(item, tv)) : null,
+        PosterTag = libraryId is null ? ImageTag(item.PosterPath, PosterBadge.For(item, tv)) : null,
         PosterPath = item.PosterPath
     };
 
@@ -313,7 +324,7 @@ public class RequesterService
         EnsureEnabledFor(principal);
         if (!Guid.TryParse(principal.FindFirstValue(UserIdClaim), out var userId))
         {
-            throw new JellyseerrException(StatusCodes.Status403Forbidden, "Could not identify the Jellyfin user.");
+            throw new JellyseerrException(StatusCodes.Status403Forbidden, Localizer.T("Could not identify the Jellyfin user."));
         }
 
         var row = new DiscoverResponseDto { List = "recommendations" };
@@ -372,7 +383,7 @@ public class RequesterService
                 }
 
                 var item = ToDiscoverItem(title.Item, title.Tv, t.Library);
-                item.Reason = (t.Title.BecauseLiked ? "Because you liked " : "Because you watched ") + t.Title.Because;
+                item.ReasonText = new Text(t.Title.BecauseLiked ? "Because you liked {0}" : "Because you watched {0}", t.Title.Because);
                 return item;
             }
             catch (JellyseerrException ex)
@@ -403,6 +414,67 @@ public class RequesterService
         return row;
     }
 
+    /// <summary>
+    /// Gets titles from Jellyseerr for "More Like This": related to a movie or show, ranked by what the user
+    /// watches and likes, without what they've seen and what's in the library.
+    /// </summary>
+    /// <param name="principal">Current Jellyfin user.</param>
+    /// <param name="id">Movie or series.</param>
+    /// <param name="max">How many.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>Titles, best first.</returns>
+    public async Task<List<BaseItemDto>> SimilarAsync(ClaimsPrincipal principal, VirtualId id, int max, CancellationToken cancellationToken)
+    {
+        if (max <= 0 || !Guid.TryParse(principal.FindFirstValue(UserIdClaim), out var userId))
+        {
+            return new List<BaseItemDto>();
+        }
+
+        // A few more than shown, in case some turn out to be blocked; for a child, many can be above their age.
+        var ranked = (await _recommendations.SimilarAsync(userId, id.Series, cancellationToken).ConfigureAwait(false))
+            .Where(i => FindInLibrary(i) is null)
+            .Take(ChildMaxAgeFor(principal) is null ? max + 3 : 40)
+            .ToList();
+        ranked = await FilterForChildAsync(principal, ranked, TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
+
+        // Related lists are kept for a day: read the status now, so the badges are right.
+        using var gate = new SemaphoreSlim(6);
+        var titles = await Task.WhenAll(ranked.Take(max + 3).Select(async i =>
+        {
+            await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                return await GetTitleAsync(ToVirtualId(i), cancellationToken).ConfigureAwait(false);
+            }
+            catch (JellyseerrException ex)
+            {
+                _logger.LogDebug("Jellyseerr Requester: skipping similar title {Title}: {Message}", i.Title, ex.Message);
+                return null;
+            }
+            finally
+            {
+                gate.Release();
+            }
+        })).ConfigureAwait(false);
+
+        return titles.OfType<CachedTitle>()
+            .Where(t => t.Item.Status != (int)MediaStatus.Blacklisted)
+            .Take(max)
+            .Select(t => ToDto(t.Item, t.Tv, null))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Gets the TMDB identity of a library movie or series.
+    /// </summary>
+    /// <param name="itemId">Jellyfin item id.</param>
+    /// <returns>Its id, or null for anything else.</returns>
+    public VirtualId? FromLibrary(Guid itemId)
+        => _libraryManager.GetItemById(itemId) is { } item and (MediaBrowser.Controller.Entities.Movies.Movie or MediaBrowser.Controller.Entities.TV.Series)
+            && int.TryParse(item.GetProviderId(MetadataProvider.Tmdb), NumberStyles.Integer, CultureInfo.InvariantCulture, out var tmdbId) && tmdbId > 0
+                ? new VirtualId(item is MediaBrowser.Controller.Entities.Movies.Movie ? VirtualKind.Movie : VirtualKind.Series, tmdbId)
+                : null;
+
     // Popular movies and shows in turn, that aren't in the library, seen, or already in the row.
     private async Task<List<DiscoverItemDto>> PopularForAsync(ClaimsPrincipal principal, Guid userId, List<DiscoverItemDto> row, CancellationToken cancellationToken)
     {
@@ -426,7 +498,7 @@ public class RequesterService
             .OrderBy(i => i.rank)
             .Select(i => i.item)
             .Where(i => !i.InLibrary && seen.Add(ToVirtualId(i.MediaType, i.TmdbId)) && !_recommendations.HasSeen(userId, ToVirtualId(i.MediaType, i.TmdbId)))
-            .Select(i => i.WithReason("Popular right now"))
+            .Select(i => i.WithReason(new Text("Popular right now")))
             .ToList();
         return await FilterForChildAsync(principal, popular, i => ToVirtualId(i.MediaType, i.TmdbId), TimeSpan.FromSeconds(8), cancellationToken).ConfigureAwait(false);
     }
@@ -442,7 +514,91 @@ public class RequesterService
     public async Task<CachedTitle> GetTitleAsync(VirtualId id, CancellationToken cancellationToken)
     {
         id = id.Series;
-        if (_titles.TryGetValue(id, out var cached) && cached.Detailed && cached.FetchedAt + TitleCacheDuration > DateTime.UtcNow)
+
+        // Progress of a running download is only worth showing when it's fresh.
+        var cached = PeekTitle(id);
+        var duration = cached?.Item.Download is { Items: > 0 } or { State: "importing" } ? FreshFor : TitleCacheDuration;
+        var title = await GetTitleAsync(id, duration, cancellationToken).ConfigureAwait(false);
+        if (title.Item.Download is not null)
+        {
+            // Not waited for: this page shows what's known, the next refresh has the result.
+            _ = SyncDownloads();
+        }
+
+        return title;
+    }
+
+    // A little under the refresh interval, so each refresh gets new data.
+    private static TimeSpan FreshFor => Config.DownloadsRefreshInterval() * 0.8;
+
+    /// <summary>
+    /// Has Jellyseerr read the download queues again, at most once per refresh interval for all users together.
+    /// Only called while someone is looking at a download.
+    /// </summary>
+    /// <returns>A task that ends once the new progress should be there; it never fails.</returns>
+    private Task SyncDownloads()
+    {
+        lock (_downloadSyncLock)
+        {
+            if (DateTime.UtcNow >= _nextDownloadSync)
+            {
+                _nextDownloadSync = DateTime.UtcNow + FreshFor;
+                _downloadSync = RunAsync();
+            }
+
+            return _downloadSync;
+        }
+
+        async Task RunAsync()
+        {
+            try
+            {
+                await _client.SyncDownloadsAsync(CancellationToken.None).ConfigureAwait(false);
+
+                // Jellyseerr answers before it's done, and doesn't say when it is.
+                await Task.Delay(SyncTime).ConfigureAwait(false);
+                lock (_downloadSyncLock)
+                {
+                    _downloadsSyncedAt = DateTime.UtcNow;
+                }
+            }
+            catch (Exception ex)
+            {
+                lock (_downloadSyncLock)
+                {
+                    _nextDownloadSync = DateTime.UtcNow + SyncRetryAfter;
+                }
+
+                _logger.LogWarning("Jellyseerr Requester: Jellyseerr can't sync downloads on demand, so progress is up to a minute old: {Message}", ex.Message);
+            }
+        }
+    }
+
+    private bool IsBeforeLastSync(DateTime time)
+    {
+        lock (_downloadSyncLock)
+        {
+            return time < _downloadsSyncedAt;
+        }
+    }
+
+    /// <summary>
+    /// Gets a title with the latest download progress, for a client that refreshes it regularly.
+    /// </summary>
+    /// <param name="id">Virtual id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The title.</returns>
+    public async Task<CachedTitle> GetLiveTitleAsync(VirtualId id, CancellationToken cancellationToken)
+    {
+        id = id.Series;
+        await SyncDownloads().ConfigureAwait(false);
+        var old = PeekTitle(id) is { } cached && IsBeforeLastSync(cached.FetchedAt);
+        return await GetTitleAsync(id, old ? TimeSpan.Zero : FreshFor, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<CachedTitle> GetTitleAsync(VirtualId id, TimeSpan cacheDuration, CancellationToken cancellationToken)
+    {
+        if (_titles.TryGetValue(id, out var cached) && cached.Detailed && cached.FetchedAt + cacheDuration > DateTime.UtcNow)
         {
             return cached;
         }
@@ -451,25 +607,111 @@ public class RequesterService
         if (id.Kind == VirtualKind.Movie)
         {
             var raw = await _client.GetMovieAsync(id.TmdbId, cancellationToken).ConfigureAwait(false);
-            var item = JellyseerrMapper.ToSearchItem(raw, "movie") ?? throw new JellyseerrException(404, "Movie not found.");
+            var item = JellyseerrMapper.ToSearchItem(raw, "movie") ?? throw new JellyseerrException(404, Localizer.T("Movie not found."));
             SetAgeRating(item, raw, true);
+            if (item.Status == (int)MediaStatus.Processing && item.Download is { Items: 0 } && FindInLibrary(item) is not null)
+            {
+                // Imported, but Jellyseerr hasn't scanned the library since.
+                item.Status = (int)MediaStatus.Available;
+                item.Download = null;
+            }
+
             title = new CachedTitle(item, null, true);
         }
         else
         {
             var raw = await _client.GetTvAsync(id.TmdbId, cancellationToken).ConfigureAwait(false);
-            var item = JellyseerrMapper.ToSearchItem(raw, "tv") ?? throw new JellyseerrException(404, "Series not found.");
+            var item = JellyseerrMapper.ToSearchItem(raw, "tv") ?? throw new JellyseerrException(404, Localizer.T("Series not found."));
             var tv = JellyseerrMapper.BuildTvDetails(id.TmdbId, raw);
             SetAgeRating(item, raw, false);
 
             // What's awaited is the latest season being downloaded, not the show's first episode.
             var awaited = tv.Seasons.Where(s => s.Status == (int)MediaStatus.Processing).Select(s => s.AirDate).LastOrDefault(d => d is not null);
-            item.Download = DownloadAnalyzer.Analyze(raw?["mediaInfo"], false, awaited ?? item.ReleaseDate);
+            var nextEpisode = MarkImportedSeasons(item, tv, raw);
+            item.Download = DownloadAnalyzer.Analyze(raw?["mediaInfo"], false, nextEpisode ?? awaited ?? item.ReleaseDate);
+            if (item.Download is { Items: 0 } && tv.Seasons.All(s => s.Status != (int)MediaStatus.Processing))
+            {
+                item.Download = null;
+            }
+
             title = new CachedTitle(item, tv, true);
         }
 
         _titles[id] = title;
         return title;
+    }
+
+    /// <summary>
+    /// Marks seasons whose episodes are all in the library as available: once imported, Jellyseerr goes on reporting
+    /// them as being downloaded until it scans the library.
+    /// </summary>
+    /// <returns>When the next episode airs, if that's all the show is waiting for; otherwise null.</returns>
+    private string? MarkImportedSeasons(SearchItemDto item, TvDetailsDto tv, System.Text.Json.Nodes.JsonNode? raw)
+    {
+        var processing = tv.Seasons.Where(s => s.Status == (int)MediaStatus.Processing).ToList();
+        if (processing.Count == 0 || FindInLibrary(item) is not { } seriesId)
+        {
+            return null;
+        }
+
+        Dictionary<int, int> episodes;
+        try
+        {
+            episodes = _libraryManager.GetItemList(new InternalItemsQuery
+            {
+                IncludeItemTypes = new[] { BaseItemKind.Episode },
+                AncestorIds = new[] { seriesId },
+                IsVirtualItem = false,
+                Recursive = true,
+                DtoOptions = new DtoOptions(false)
+            }).OfType<MediaBrowser.Controller.Entities.TV.Episode>()
+                .Where(e => e.ParentIndexNumber is not null && e.IndexNumber is not null)
+                .GroupBy(e => e.ParentIndexNumber!.Value)
+                .ToDictionary(g => g.Key, g => g
+                    .SelectMany(e => Enumerable.Range(e.IndexNumber!.Value, Math.Max(1, (e.IndexNumberEnd ?? e.IndexNumber.Value) - e.IndexNumber.Value + 1)))
+                    .Distinct()
+                    .Count());
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Jellyseerr Requester: could not count the episodes of {Title}", item.Title);
+            return null;
+        }
+
+        var next = raw?["nextEpisodeToAir"];
+        var nextSeason = next?["seasonNumber"]?.GetValue<int>();
+        var nextNumber = next?["episodeNumber"]?.GetValue<int>() ?? 1;
+        var upToDate = 0;
+        foreach (var season in processing)
+        {
+            var have = episodes.GetValueOrDefault(season.SeasonNumber);
+            if (have == 0)
+            {
+                continue;
+            }
+
+            if (season.EpisodeCount > 0 && have >= season.EpisodeCount)
+            {
+                season.Status = (int)MediaStatus.Available;
+            }
+            else if (nextSeason == season.SeasonNumber && have >= nextNumber - 1)
+            {
+                upToDate++;
+            }
+        }
+
+        if (tv.Seasons.All(s => s.Status == (int)MediaStatus.Available))
+        {
+            item.Status = (int)MediaStatus.Available;
+        }
+        else if (item.Status == (int)MediaStatus.Processing && tv.Seasons.Any(s => s.Status == (int)MediaStatus.Available)
+            && tv.Seasons.All(s => s.Status != (int)MediaStatus.Processing))
+        {
+            item.Status = (int)MediaStatus.PartiallyAvailable;
+        }
+
+        var waiting = processing.Count(s => s.Status == (int)MediaStatus.Processing);
+        return waiting > 0 && upToDate == waiting ? next?["airDate"]?.GetValue<string>() : null;
     }
 
     /// <summary>
@@ -532,7 +774,13 @@ public class RequesterService
         return filtered;
     }
 
-    private static VirtualId ToVirtualId(string mediaType, int tmdbId) => new(mediaType == "movie" ? VirtualKind.Movie : VirtualKind.Series, tmdbId);
+    /// <summary>
+    /// Gets the virtual id of a movie or show.
+    /// </summary>
+    /// <param name="mediaType">"movie" or "tv".</param>
+    /// <param name="tmdbId">TMDB id.</param>
+    /// <returns>Virtual id.</returns>
+    public static VirtualId ToVirtualId(string mediaType, int tmdbId) => new(mediaType == "movie" ? VirtualKind.Movie : VirtualKind.Series, tmdbId);
 
     private async Task<List<T>> FilterForChildAsync<T>(ClaimsPrincipal principal, List<T> items, Func<T, VirtualId> idOf, TimeSpan budget, CancellationToken cancellationToken)
     {
@@ -619,12 +867,12 @@ public class RequesterService
         if (item.MinimumAge is not { } age)
         {
             return Config.ChildBlockUnrated
-                ? "This title has no age rating, so it can't be requested from a child account. Ask a parent."
+                ? Localizer.T("This title has no age rating, so it can't be requested from a child account. Ask a parent.")
                 : null;
         }
 
         return age > maxAge
-            ? string.Format(CultureInfo.InvariantCulture, "This title is rated {0} (ages {1}+). Your account can request titles for ages {2} and under. Ask a parent.", item.AgeRating, age, maxAge)
+            ? Localizer.T("This title is rated {0} (ages {1}+). Your account can request titles for ages {2} and under. Ask a parent.", item.AgeRating, age, maxAge)
             : null;
     }
 
@@ -654,7 +902,7 @@ public class RequesterService
     /// <summary>
     /// Message shown to users the plugin is turned off for.
     /// </summary>
-    public const string DisabledMessage = "Requesting is turned off for your account. Ask your administrator.";
+    public static string DisabledMessage => Localizer.T("Requesting is turned off for your account. Ask your administrator.");
 
     /// <summary>
     /// Resolves the Jellyseerr account to request as. Returns null to request as the API key owner.
@@ -666,7 +914,7 @@ public class RequesterService
     {
         if (!Guid.TryParse(principal.FindFirstValue(UserIdClaim), out var userId))
         {
-            throw new JellyseerrException(StatusCodes.Status403Forbidden, "Could not identify the Jellyfin user.");
+            throw new JellyseerrException(StatusCodes.Status403Forbidden, Localizer.T("Could not identify the Jellyfin user."));
         }
 
         if (Config.IsDisabledFor(userId))
@@ -715,12 +963,12 @@ public class RequesterService
     {
         if (body.MediaType is not ("movie" or "tv") || body.TmdbId <= 0)
         {
-            throw new JellyseerrException(StatusCodes.Status400BadRequest, "Invalid media type or id.");
+            throw new JellyseerrException(StatusCodes.Status400BadRequest, Localizer.T("Invalid media type or id."));
         }
 
         if (body.Is4K && !Config.Enable4K)
         {
-            throw new JellyseerrException(StatusCodes.Status400BadRequest, "4K requests are disabled.");
+            throw new JellyseerrException(StatusCodes.Status400BadRequest, Localizer.T("4K requests are disabled."));
         }
 
         var user = await ResolveUserAsync(principal, cancellationToken).ConfigureAwait(false);
@@ -757,7 +1005,7 @@ public class RequesterService
             MarkRequested(new VirtualId(body.MediaType == "movie" ? VirtualKind.Movie : VirtualKind.Series, body.TmdbId), seasons, approved);
         }
 
-        return new MessageDto { Message = approved ? "Request approved." : "Request submitted.", Approved = approved };
+        return new MessageDto { Message = Localizer.T(approved ? "Request approved." : "Request submitted."), Approved = approved };
     }
 
     /// <summary>
@@ -821,7 +1069,7 @@ public class RequesterService
                 .ToList();
             if (requestable.Count == 0)
             {
-                throw new JellyseerrException(StatusCodes.Status409Conflict, "Already requested or available.");
+                throw new JellyseerrException(StatusCodes.Status409Conflict, Localizer.T("Already requested or available."));
             }
 
             body.Seasons = requestable;
@@ -831,7 +1079,7 @@ public class RequesterService
             var title = await GetTitleAsync(id, cancellationToken).ConfigureAwait(false);
             if (!JellyseerrMapper.IsRequestable(title.Item.Status))
             {
-                throw new JellyseerrException(StatusCodes.Status409Conflict, "Already requested or available.");
+                throw new JellyseerrException(StatusCodes.Status409Conflict, Localizer.T("Already requested or available."));
             }
         }
 
@@ -857,11 +1105,11 @@ public class RequesterService
 
         if (!Guid.TryParse(principal.FindFirstValue(UserIdClaim), out var userId))
         {
-            throw new JellyseerrException(StatusCodes.Status403Forbidden, "Could not identify the Jellyfin user.");
+            throw new JellyseerrException(StatusCodes.Status403Forbidden, Localizer.T("Could not identify the Jellyfin user."));
         }
 
         var linked = await _client.FindLinkedUserAsync(userId, principal.Identity?.Name, cancellationToken).ConfigureAwait(false)
-            ?? throw new JellyseerrException(StatusCodes.Status403Forbidden, "Your Jellyfin account is not linked to a Jellyseerr account.");
+            ?? throw new JellyseerrException(StatusCodes.Status403Forbidden, Localizer.T("Your Jellyfin account is not linked to a Jellyseerr account."));
         return (linked.Id, linked.CanManageRequests);
     }
 
@@ -897,13 +1145,13 @@ public class RequesterService
     {
         if (mediaType is not ("movie" or "tv") || tmdbId <= 0)
         {
-            throw new JellyseerrException(StatusCodes.Status400BadRequest, "Invalid media type or id.");
+            throw new JellyseerrException(StatusCodes.Status400BadRequest, Localizer.T("Invalid media type or id."));
         }
 
         var (actAs, canManage) = await ResolveActorAsync(principal, cancellationToken).ConfigureAwait(false);
         if (!canManage)
         {
-            throw new JellyseerrException(StatusCodes.Status403Forbidden, "Removing downloads needs the Manage Requests permission in Jellyseerr. Ask your administrator.");
+            throw new JellyseerrException(StatusCodes.Status403Forbidden, Localizer.T("Removing downloads needs the Manage Requests permission in Jellyseerr. Ask your administrator."));
         }
 
         var id = new VirtualId(mediaType == "movie" ? VirtualKind.Movie : VirtualKind.Series, tmdbId);
@@ -912,12 +1160,12 @@ public class RequesterService
         var item = title.Item;
         if (item.MediaId is not { } mediaId)
         {
-            throw new JellyseerrException(StatusCodes.Status404NotFound, "Nothing to remove: this title hasn't been requested.");
+            throw new JellyseerrException(StatusCodes.Status404NotFound, Localizer.T("Nothing to remove: this title hasn't been requested."));
         }
 
         if (item.Status == (int)MediaStatus.Available)
         {
-            throw new JellyseerrException(StatusCodes.Status409Conflict, "This title is already available, there's no download to remove.");
+            throw new JellyseerrException(StatusCodes.Status409Conflict, Localizer.T("This title is already available, there's no download to remove."));
         }
 
         string message;
@@ -926,7 +1174,7 @@ public class RequesterService
             // Keep the seasons that are already there: only cancel what's still open.
             if (item.OpenRequestIds.Count == 0)
             {
-                throw new JellyseerrException(StatusCodes.Status409Conflict, "There's no open request to cancel for this show.");
+                throw new JellyseerrException(StatusCodes.Status409Conflict, Localizer.T("There's no open request to cancel for this show."));
             }
 
             foreach (var requestId in item.OpenRequestIds)
@@ -934,7 +1182,9 @@ public class RequesterService
                 await _client.DeleteRequestAsync(requestId, actAs, cancellationToken).ConfigureAwait(false);
             }
 
-            message = "Cancelled " + item.OpenRequestIds.Count + (item.OpenRequestIds.Count == 1 ? " request" : " requests") + ". Seasons already available are kept.";
+            message = item.OpenRequestIds.Count == 1
+                ? Localizer.T("Cancelled 1 request. Seasons already available are kept.")
+                : Localizer.T("Cancelled {0} requests. Seasons already available are kept.", item.OpenRequestIds.Count);
         }
         else
         {
@@ -953,8 +1203,8 @@ public class RequesterService
 
             await _client.DeleteMediaAsync(mediaId, actAs, cancellationToken).ConfigureAwait(false);
             message = removedFromArr
-                ? "Removed from " + arr + " and " + JellyseerrClient.ServerName + ". It can be requested again."
-                : "Removed from " + JellyseerrClient.ServerName + ". It can be requested again; check " + arr + " if it's still there.";
+                ? Localizer.T("Removed from {0} and {1}. It can be requested again.", arr, JellyseerrClient.ServerName)
+                : Localizer.T("Removed from {1}. It can be requested again; check {0} if it's still there.", arr, JellyseerrClient.ServerName);
         }
 
         _logger.LogInformation("{User} removed the download of {Type} {TmdbId} ({Title})", principal.Identity?.Name, mediaType, tmdbId, item.Title);
@@ -967,21 +1217,34 @@ public class RequesterService
     /// Users without the Manage Requests or View Requests permission in Jellyseerr only see their own.
     /// </summary>
     /// <param name="principal">Current user.</param>
+    /// <param name="live">Whether to wait for the latest progress, for a client that refreshes the row regularly.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The Downloads row.</returns>
-    public async Task<DiscoverResponseDto> DownloadsAsync(ClaimsPrincipal principal, CancellationToken cancellationToken)
+    public async Task<DiscoverResponseDto> DownloadsAsync(ClaimsPrincipal principal, bool live, CancellationToken cancellationToken)
     {
         var (actAs, _) = await ResolveActorAsync(principal, cancellationToken).ConfigureAwait(false);
+        if (live)
+        {
+            await SyncDownloads().ConfigureAwait(false);
+        }
+
         var key = actAs?.ToString(CultureInfo.InvariantCulture) ?? "owner";
         var now = DateTime.UtcNow;
-        if (_downloadsCache.TryGetValue(key, out var cached) && cached.Expiry > now && !cached.Task.IsFaulted)
+        if (_downloadsCache.TryGetValue(key, out var cached) && cached.Expiry > now && !cached.Task.IsFaulted
+            && !(live && IsBeforeLastSync(cached.Expiry - FreshFor)))
         {
             return await cached.Task.ConfigureAwait(false);
         }
 
         var task = DownloadsUncachedAsync(actAs);
-        _downloadsCache[key] = (now + DownloadsCacheDuration, task);
-        return await task.ConfigureAwait(false);
+        _downloadsCache[key] = (now + FreshFor, task);
+        var row = await task.ConfigureAwait(false);
+        if (row.Results.Count > 0)
+        {
+            _ = SyncDownloads();
+        }
+
+        return row;
     }
 
     private async Task<DiscoverResponseDto> DownloadsUncachedAsync(int? actAs)
@@ -1035,7 +1298,17 @@ public class RequesterService
 
         var is4K = request["is4k"]?.GetValue<bool>() == true;
         var id = new VirtualId(mediaType == "movie" ? VirtualKind.Movie : VirtualKind.Series, tmdbId);
-        var title = await GetTitleAsync(id, cancellationToken).ConfigureAwait(false);
+
+        // The request itself carries the live queue; the title's details change slowly, so they can come from the cache.
+        var importing = PeekTitle(id)?.Item.Download is { State: "importing" };
+        var title = await GetTitleAsync(id, importing ? FreshFor : TitleCacheDuration, cancellationToken).ConfigureAwait(false);
+        var queued = media[is4K ? "downloadStatus4k" : "downloadStatus"] is System.Text.Json.Nodes.JsonArray { Count: > 0 };
+        if (!is4K && !queued && title.Item.Download is { Items: > 0 })
+        {
+            // It just left the queue: imported, or removed.
+            title = await GetTitleAsync(id, TimeSpan.Zero, cancellationToken).ConfigureAwait(false);
+        }
+
         var item = title.Item;
 
         var awaited = title.Tv?.Seasons
@@ -1043,9 +1316,15 @@ public class RequesterService
             .Select(s => s.AirDate)
             .LastOrDefault(d => d is not null);
         var since = ParseDate(request["updatedAt"]?.GetValue<string>()) ?? ParseDate(request["createdAt"]?.GetValue<string>());
-        var download = is4K
-            ? DownloadAnalyzer.Analyze(media, true, awaited ?? item.ReleaseDate, since)
-            : item.Download ?? DownloadAnalyzer.Analyze(media, false, awaited ?? item.ReleaseDate, since);
+        var download = is4K || queued
+            ? DownloadAnalyzer.Analyze(media, is4K, awaited ?? item.ReleaseDate, since)
+            : item.Download; // None once it's in the library, even while Jellyseerr still lists the request.
+        if (!is4K && queued)
+        {
+            // Posters and detail pages show the same progress.
+            item.Download = download;
+        }
+
         if (download is null)
         {
             return null;
@@ -1063,6 +1342,7 @@ public class RequesterService
             Year = item.Year,
             Status = is4K ? item.Status4K : item.Status,
             PosterPath = item.PosterPath,
+            PosterTag = libraryId is null && !is4K ? ImageTag(item.PosterPath, PosterBadge.For(item, title.Tv)) : null,
             Download = download,
             RequestedBy = requestedBy?["displayName"]?.GetValue<string>() ?? requestedBy?["username"]?.GetValue<string>() ?? requestedBy?["jellyfinUsername"]?.GetValue<string>()
         };
@@ -1154,19 +1434,19 @@ public class RequesterService
     {
         var seriesId = new VirtualId(VirtualKind.Series, series.Id);
         var id = new VirtualId(VirtualKind.Season, series.Id, season.SeasonNumber);
-        var dto = BaseDto(id, season.Name, season.Status, PosterBadge.ForSeason(series, tv, season), season.PosterPath ?? series.PosterPath, series.BackdropPath);
+        var dto = BaseDto(id, SeasonName(season), season.Status, PosterBadge.ForSeason(series, tv, season), season.PosterPath ?? series.PosterPath, series.BackdropPath);
         dto.Type = BaseItemKind.Season;
         dto.IsFolder = true;
         dto.IndexNumber = season.SeasonNumber;
         dto.SeriesId = seriesId.ToGuid();
         dto.SeriesName = series.Title;
         dto.ParentId = seriesId.ToGuid();
-        dto.SeriesPrimaryImageTag = ImageTag(series.PosterPath, PosterBadge.For(series, tv));
+        dto.SeriesPrimaryImageTag = Localizer.LocalizeTag(ImageTag(series.PosterPath, PosterBadge.For(series, tv)));
         dto.PremiereDate = ParseDate(season.AirDate);
         dto.ProductionYear = dto.PremiereDate?.Year;
         dto.ChildCount = season.EpisodeCount;
         dto.Overview = BuildOverview(
-            (season.EpisodeCount > 0 ? season.EpisodeCount + " episodes. " : string.Empty) + season.Overview,
+            (season.EpisodeCount > 0 ? Localizer.T("{0} episodes.", season.EpisodeCount) + " " : string.Empty) + season.Overview,
             season.Status,
             false,
             cannotRequestReason,
@@ -1190,16 +1470,22 @@ public class RequesterService
             && item.Status is (int)MediaStatus.Unknown or (int)MediaStatus.PartiallyAvailable or (int)MediaStatus.Deleted
             && tv.Seasons.All(s => !JellyseerrMapper.IsRequestable(s.Status)))
         {
-            return tv.Seasons.Any(s => s.Status == (int)MediaStatus.Pending) ? (int)MediaStatus.Pending : (int)MediaStatus.Processing;
+            return tv.Seasons.Any(s => s.Status == (int)MediaStatus.Pending) ? (int)MediaStatus.Pending
+                : tv.Seasons.Any(s => s.Status == (int)MediaStatus.Processing) ? (int)MediaStatus.Processing
+                : (int)MediaStatus.Available;
         }
 
         return item.Status;
     }
 
+    // TMDB's generic names; seasons with a real title keep it.
+    private static string SeasonName(SeasonDto season)
+        => season.Name == "Season " + season.SeasonNumber.ToString(CultureInfo.InvariantCulture) ? Localizer.T("Season {0}", season.SeasonNumber) : season.Name;
+
     private BaseItemDto BaseDto(VirtualId id, string name, int status, PosterBadge? badge, string? posterPath, string? backdropPath)
     {
         var guid = id.ToGuid();
-        var tag = ImageTag(posterPath, badge);
+        var tag = Localizer.LocalizeTag(ImageTag(posterPath, badge))!;
         return new BaseItemDto
         {
             Id = guid,
@@ -1240,7 +1526,7 @@ public class RequesterService
     public static string ImageTag(string? path, PosterBadge? badge)
     {
         var badges = Config.BadgePosters ? "b" : "n";
-        return string.Create(CultureInfo.InvariantCulture, $"jsr2{badge?.Tag}{badges}{(uint)(path ?? string.Empty).GetHashCode(StringComparison.Ordinal):x8}");
+        return string.Create(CultureInfo.InvariantCulture, $"jsr3{badge?.Tag}{badges}{(uint)(path ?? string.Empty).GetHashCode(StringComparison.Ordinal):x8}");
     }
 
     /// <summary>
@@ -1250,8 +1536,8 @@ public class RequesterService
     /// <param name="download">Download progress, if any.</param>
     /// <returns>Label.</returns>
     public static string StatusText(int status, DownloadDto? download = null) => download is not null
-        ? (download.Stale ? "Download stalled – " : "Requested – ") + download.Summary.TrimEnd('.')
-        : status switch
+        ? Localizer.T(download.Stale ? "Not available yet – {0}" : "Requested – {0}", download.Summary.TrimEnd('.'))
+        : Localizer.T(status switch
     {
         (int)MediaStatus.Pending => "Requested – waiting for approval",
         (int)MediaStatus.Processing => "Requested – downloading",
@@ -1259,7 +1545,7 @@ public class RequesterService
         (int)MediaStatus.Available => "Available",
         (int)MediaStatus.Blacklisted => "Cannot be requested",
         _ => "Not in your library – available to request"
-    };
+    });
 
     private static string BuildOverview(string? overview, int status, bool isMovie, string? cannotRequestReason, DownloadDto? download, bool canRemove)
     {
@@ -1271,28 +1557,27 @@ public class RequesterService
         string hint;
         if (download is { Stale: true })
         {
-            hint = "Jellyseerr: the download looks stuck. " + download.Summary
-                + (canRemove
-                    ? " Remove it from your favorites (♥) to cancel it, so it can be requested again."
-                    : " An administrator can remove it so it can be requested again.");
+            hint = canRemove
+                ? Localizer.T("Jellyseerr: not available yet. {0} Remove it from your favorites (♥) to cancel it, so it can be requested again.", download.Summary)
+                : Localizer.T("Jellyseerr: not available yet. {0} An administrator can remove it so it can be requested again.", download.Summary);
         }
         else if (download is not null && status != (int)MediaStatus.PartiallyAvailable)
         {
-            hint = "Jellyseerr: requested. " + download.Summary;
+            hint = Localizer.T("Jellyseerr: requested. {0}", download.Summary);
         }
         else if (JellyseerrMapper.IsRequestable(status) || status == (int)MediaStatus.PartiallyAvailable)
         {
             hint = cannotRequestReason is not null
-                ? "Jellyseerr: available to request, but " + char.ToLowerInvariant(cannotRequestReason[0]) + cannotRequestReason[1..]
-                : isMovie
+                ? Localizer.T("Jellyseerr: available to request, but {0}", char.ToLowerInvariant(cannotRequestReason[0]) + cannotRequestReason[1..])
+                : Localizer.T(isMovie
                     ? "Jellyseerr: not in your library yet. Add it to your favorites (♥) to request it."
                     : status == (int)MediaStatus.PartiallyAvailable
                         ? "Jellyseerr: some seasons are missing. Add the show (or a season) to your favorites (♥) to request them."
-                        : "Jellyseerr: not in your library yet. Add the show to your favorites (♥) to request every season, or favorite a single season.";
+                        : "Jellyseerr: not in your library yet. Add the show to your favorites (♥) to request every season, or favorite a single season.");
         }
         else
         {
-            hint = "Jellyseerr: " + StatusText(status) + ".";
+            hint = Localizer.T("Jellyseerr: {0}.", StatusText(status));
         }
 
         return string.IsNullOrWhiteSpace(overview) ? hint : hint + "\n\n" + overview;

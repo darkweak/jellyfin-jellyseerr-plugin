@@ -25,6 +25,18 @@ straight from [Jellyseerr](https://github.com/Fallenbagel/jellyseerr). One tap o
 on its way. There's no second app to open and no new button to learn, and it works the same on the web,
 Apple TV, Android TV, iOS and Android.
 
+> [!IMPORTANT]
+> **The [File Transformation](https://github.com/IAmParadox27/jellyfin-plugin-file-transformation) plugin is needed**
+> for everything this plugin adds to Jellyfin web: the Request button and dialog, live download progress, and the
+> Downloads, Recommended, Trending and Popular rows. [Install it first](#install). Search, status badges,
+> More Like This and requesting with the heart work without it, in every app.
+
+<p align="center">
+  <img src="docs/home.jpg" width="860" alt="Jellyfin web's home page: a Downloads row with posters marked Not available yet, Importing, Downloading with the percentage and time left, and Queued, then a Recommended for you row where each title says why it's there.">
+  <br>
+  <sub>Downloads, with live progress, and recommendations on the Jellyfin home page.</sub>
+</p>
+
 <p align="center">
   <img src="docs/request-dialog-tv.png" width="560" alt="The Request dialog in Jellyfin web: a show with its seasons, two already available or downloading, two selected, and a 'Request all 2 seasons' button.">
   <br>
@@ -60,19 +72,22 @@ Posters carry a badge that updates as Jellyseerr does its job:
 | **Not released** | Approved, but not out yet |
 | **Queued**, **Paused** | Waiting or paused in the download client |
 | **Downloading 45%** | On its way, with a progress bar (in steps of 5%) |
-| **Importing** | Downloaded, being added to the library |
-| **Stalled** | The download looks stuck (see below) |
+| **Importing** | Downloaded, being added to the library (until it shows up in Jellyfin) |
+| **Not available yet** | Taking longer than expected; the details say why (see below) |
 | **Request more** | Some seasons are missing |
 | **Available** | Ready to watch (shown per season) |
 
-### 4. Downloads, and stalled ones
+### 4. Downloads
 Requested titles show how their download is going: progress and time left from Radarr or Sonarr, or *Queued*,
-*Paused*, *Importing*, *Waiting for the release*. A download is **stalled** when:
+*Paused*, *Importing*, *Waiting for the release*. A title is marked **Not available yet** instead when its download
+looks stuck:
 
-- Radarr or Sonarr report a problem with it (failed, warning such as a stalled torrent, download client unavailable),
-- it hasn't progressed, or its ETA has passed, for longer than *Stalled after* (24 h by default),
+- Radarr or Sonarr report a problem with it (failed, warning such as a torrent without peers, download client unavailable),
+- it hasn't progressed, or its ETA has passed, for longer than the delay in the settings (24 h by default),
 - or the request was approved that long ago and nothing is in the download queue (no release found, or never sent
-  to Radarr/Sonarr). Titles that aren't released yet are never stalled.
+  to Radarr/Sonarr). Titles that aren't released yet say **Not released** instead.
+
+The reason is on the title's page and in the dialog, for example *No progress for 3 days, still at 45%*.
 
 **Removing a download.** Jellyfin administrators, and users with *Manage Requests* in Jellyseerr, can remove a
 download so it stops and can be requested again:
@@ -82,9 +97,16 @@ download so it stops and can be requested again:
 | Movie, or show with nothing available yet | Removed from Radarr/Sonarr (with any partial files) and cleared in Jellyseerr |
 | Show with some seasons already available | Its open requests are cancelled; the available seasons and their files are kept |
 
-In Jellyfin web, the Request button turns into **Downloading** or **Stalled** and opens the dialog with the
-progress and a **Remove download** button (click twice to confirm). In other apps, removing a *stalled* title from
-your favorites (♥) removes it. A **Downloads** row on the web home page lists every download, stalled ones first.
+In Jellyfin web, the Request button turns into the progress, or **Not available yet**, and opens the dialog with the
+progress and a **Remove download** button (click twice to confirm). In other apps, removing a title that's *not available yet* from
+your favorites (♥) removes it. A **Downloads** row on the web home page lists every download, stuck ones first.
+
+<p align="center">
+  <img src="docs/download-dialog.jpg" width="520" alt="The dialog of a title being downloaded: a progress bar, the percentage, size and time left, and a Remove download button.">
+</p>
+
+Jellyfin web shows progress live: percentage, size and time left update every 5 seconds (configurable) without
+reloading. In other apps, it's up to date each time a page is opened or refreshed.
 
 > [!NOTE]
 > Jellyseerr can't touch the download client itself: after a removal, Radarr/Sonarr may leave the torrent or
@@ -106,6 +128,25 @@ enough recommendations, as for a new user, the row is completed with popular tit
 Recommendations are recalculated in the background after each movie or episode seen, and when a title is liked.
 You can make that every few titles, and count whole seasons or shows instead of episodes.
 
+### 7. More Like This
+On a movie or show page, **More Like This** mixes in related titles that aren't in the library, with their status badge.
+They're ordered by how close they are and by what the user watched and liked; titles already seen are left out.
+It works in every app that shows the section, and on the pages of titles that aren't in the library too.
+
+<p align="center">
+  <img src="docs/more-like-this.jpg" width="860" alt="The More Like This row of a movie: one title from the library, and five others with their status: Request, Downloading, Requested and Queued.">
+</p>
+
+### 8. In English and in French
+Everything the plugin shows is in French for people who use Jellyfin in French: web, posters, title pages, messages and
+the settings page. In Jellyfin web it follows the display language; in other apps, the language the app asks for, or the
+server's (*Dashboard → General*) when it doesn't say. Other languages get English. Titles and descriptions come from
+Jellyseerr, in the language set there.
+
+<p align="center">
+  <img src="docs/home-fr.jpg" width="860" alt="The same home page in French: Téléchargements, Pas encore disponible, Importation, Recommandé pour vous, Parce que vous avez aimé Sintel.">
+</p>
+
 ### In Jellyfin web
 A **Request** button replaces Play on these titles. It opens a dialog where missing seasons are already selected
 (or just the season you're looking at), with an optional **Standard / 4K** choice. Play and Shuffle are
@@ -118,17 +159,20 @@ hidden, since there's nothing to play yet.
 ## Install
 
 1. **Check your Jellyfin version** in *Dashboard → General*, or at `http://<server>:8096/System/Info/Public`.
-2. **Get the matching zip** from `dist/`, or [build it](#build):
+2. **Install the File Transformation plugin**, needed for the features in Jellyfin web. Under
+   *Dashboard → Plugins → Repositories*, add `https://www.iamparadox.dev/jellyfin/plugins/manifest.json`, then install
+   **File Transformation** from the catalog.
+3. **Get the matching zip** from `dist/`, or [build it](#build):
 
    | Jellyfin | Zip |
    |---|---|
    | 12.x | `jellyseerr-requester_1.4.0.0_jf12.zip` |
    | 10.11.x | `jellyseerr-requester_1.4.0.0_jf10.11.zip` |
 
-3. **Stop Jellyfin.** Extract `Jellyfin.Plugin.JellyseerrRequester.dll` into
+4. **Stop Jellyfin.** Extract `Jellyfin.Plugin.JellyseerrRequester.dll` into
    `<jellyfin config>/plugins/JellyseerrRequester/`, replacing any older copy. In Docker that's usually
    `/config/plugins/JellyseerrRequester/`.
-4. **Start Jellyfin.** *Dashboard → Plugins* should list **Jellyseerr Requester** as *Active*.
+5. **Start Jellyfin.** *Dashboard → Plugins* should list **Jellyseerr Requester** and **File Transformation** as *Active*.
 
 > [!WARNING]
 > Only replace the DLL while Jellyfin is stopped. Overwriting it on a running server can make that run fail when
@@ -176,6 +220,12 @@ Use **Test connection** again after changing the URL or key.
 | Show the status on posters | On |
 | Explain how to request at the top of the overview | On |
 
+**Movie and show pages**
+
+| Setting | Default |
+|---|---|
+| Add Jellyseerr titles to More Like This | On |
+
 **Requests and Jellyfin web**
 
 | Setting | Default |
@@ -202,7 +252,8 @@ Use **Test connection** again after changing the URL or key.
 
 | Setting | Default |
 |---|---|
-| Show a download as stalled after (hours) | 24 |
+| Show a download as not available yet after (hours) | 24 |
+| Refresh download progress every (seconds) | 5 (2 to 60). Only while someone is looking at a download |
 
 **Users**
 
@@ -288,7 +339,7 @@ Import the user in Jellyseerr (*Users → Import Jellyfin Users*), or turn on
 <summary><b>No Trending or Popular rows on the home page</b></summary>
 <br>
 
-The rows need *Trending and Popular rows on the home page* turned on and a Jellyfin restart, then a page reload
+The rows need the [File Transformation](#install) plugin, *Trending and Popular rows on the home page* turned on, and a Jellyfin restart, then a page reload
 that bypasses the browser cache. They're web only, and appear below Jellyfin's own home sections. The lists are
 cached for 10 minutes on the server.
 
@@ -308,7 +359,8 @@ used, and how many were found.
 <summary><b>No Request button in Jellyfin web</b></summary>
 <br>
 
-The button needs *Request button with season picker* turned on and a Jellyfin restart. Then reload the page
+The button needs the [File Transformation](#install) plugin, *Request button with season picker* turned on, and a
+Jellyfin restart. Then reload the page
 in the browser, bypassing its cache. The heart works either way.
 
 </details>
@@ -331,14 +383,20 @@ flowchart LR
 - **Home page rows** come from Jellyseerr's `/api/v1/discover/trending`, `/discover/movies` and `/discover/tv`
   (the same in Seerr), are cached for 10 minutes, and are drawn by the web script with Jellyfin's own card styles.
   Cards use the same virtual ids as search results, so they open the same detail page and Request dialog.
+- **Download progress** comes from Jellyseerr, which reads the Radarr and Sonarr queues once a minute. While someone is
+  looking at a download, the plugin has it do so every few seconds (its *Download Sync* job), which also makes Radarr and
+  Sonarr refresh their download client. It stops as soon as nobody is looking.
 - **Recommendations** start from up to 15 titles the user liked or watched, recent ones counting more. Jellyseerr's
   `/recommendations` and `/similar` lists for each are combined, and ranked by how many of those titles lead to them,
   how well their genres match the user's, and their TMDB rating. Only TMDB ids are sent to Jellyseerr, never who
   watched them. Results are kept per user in the plugin's data folder. Library titles need a TMDB id to count.
 - **Posters** come from TMDB. The badge is drawn with SkiaSharp, which Jellyfin already ships.
-- **Web script** (optional) is loaded through the
-  [File Transformation](https://github.com/IAmParadox27/jellyfin-plugin-file-transformation) plugin when it's
-  installed, otherwise by patching `jellyfin-web/index.html` at startup.
+- **Web script** is loaded through the
+  [File Transformation](https://github.com/IAmParadox27/jellyfin-plugin-file-transformation) plugin. Without it, the
+  plugin tries to edit `jellyfin-web/index.html` at startup, which only works when Jellyfin can write to that folder,
+  and which Jellyfin updates undo: don't rely on it.
+- **Languages**: texts are in English in the code, with French in `Localization/Localizer.French.cs`, in `FRENCH` in the
+  web script and in the settings page. The web script passes Jellyfin web's display language to the server in a cookie.
 
 ## Build
 
@@ -364,7 +422,7 @@ src/Jellyfin.Plugin.JellyseerrRequester/
   Plugin.cs, PluginServiceRegistrator.cs   entry point, DI and MVC filter registration
   Configuration/                           settings and the dashboard page
   Jellyseerr/                              Jellyseerr REST client and JSON mapping
-  Jellyseerr/DownloadAnalyzer.cs           download progress and stalled-download detection
+  Jellyseerr/DownloadAnalyzer.cs           download progress and stuck-download detection
   Virtual/VirtualItemFilter.cs             hooks Jellyfin's API (search, details, images, favorites…)
   Virtual/RequesterService.cs              search and title caches, user linking, requests, item DTOs
   Virtual/PosterRenderer.cs                TMDB artwork and status badges
@@ -372,9 +430,16 @@ src/Jellyfin.Plugin.JellyseerrRequester/
   Recommendations/                         per-user recommendations: when to recalculate, ranking, storage
   Virtual/VirtualId.cs                     self-describing virtual item ids
   Api/                                     endpoints used by the web script and the settings page
+  Localization/                            French texts, and which language to use
   Injection/WebInjectionService.cs         web script injection
   Web/jellyseerr-requester.js              web Request button, season picker and home page rows
 docs/                                      README images
 ```
 
 </details>
+
+## Credits
+
+The screenshots show [Blender Studio](https://studio.blender.org/films/) open movies (Sintel, Big Buck Bunny, Elephants
+Dream, Tears of Steel, Cosmos Laundromat, Charge, Sprite Fright; © Blender Foundation, CC BY) and films in the public
+domain, with posters from [Wikimedia Commons](https://commons.wikimedia.org/).

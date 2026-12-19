@@ -9,6 +9,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.JellyseerrRequester.Configuration;
+using Jellyfin.Plugin.JellyseerrRequester.Localization;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.JellyseerrRequester.Jellyseerr;
@@ -235,6 +236,15 @@ public class JellyseerrClient
     }
 
     /// <summary>
+    /// Asks Jellyseerr to read the Radarr/Sonarr queues now; on its own it does so once a minute. It also makes them
+    /// refresh their download clients. Runs in the background there: the result shows in later calls.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task.</returns>
+    public Task SyncDownloadsAsync(CancellationToken cancellationToken)
+        => SendAsync(HttpMethod.Post, "/api/v1/settings/jobs/download-sync/run", null, null, cancellationToken);
+
+    /// <summary>
     /// Removes a title from Radarr or Sonarr (Jellyseerr's "Remove from *arr"), deleting its files there.
     /// </summary>
     /// <param name="mediaId">Jellyseerr media id (not the TMDB id).</param>
@@ -364,7 +374,7 @@ public class JellyseerrClient
     {
         if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(apiKey))
         {
-            throw new JellyseerrException(503, "Jellyseerr is not configured. Set the URL and API key in the plugin settings.");
+            throw new JellyseerrException(503, Localizer.T("Jellyseerr is not configured. Set the URL and API key in the plugin settings."));
         }
 
         using var request = new HttpRequestMessage(method, baseUrl.TrimEnd('/') + path);
@@ -393,7 +403,7 @@ public class JellyseerrClient
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Could not reach Jellyseerr at {Url}", baseUrl);
-            throw new JellyseerrException(502, "Could not reach Jellyseerr: " + ex.Message);
+            throw new JellyseerrException(502, Localizer.T("Could not reach Jellyseerr: {0}", ex.Message));
         }
 
         using (response)
@@ -417,7 +427,7 @@ public class JellyseerrClient
             }
             catch (JsonException)
             {
-                throw new JellyseerrException(502, "Jellyseerr returned an invalid response. Check the configured URL.");
+                throw new JellyseerrException(502, Localizer.T("Jellyseerr returned an invalid response. Check the configured URL."));
             }
         }
     }

@@ -5,6 +5,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.JellyseerrRequester.Localization;
 using Microsoft.Extensions.Logging;
 using SkiaSharp;
 
@@ -42,13 +43,14 @@ public class PosterRenderer
     /// <param name="posterPath">TMDB poster path (may be null: a placeholder is drawn).</param>
     /// <param name="title">Title for the placeholder.</param>
     /// <param name="badge">Status badge; null for none.</param>
+    /// <param name="language">Language of the badge.</param>
     /// <param name="width">Requested width, or null.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>JPEG bytes.</returns>
-    public async Task<byte[]> GetPosterAsync(string? posterPath, string title, PosterBadge? badge, int? width, CancellationToken cancellationToken)
+    public async Task<byte[]> GetPosterAsync(string? posterPath, string title, PosterBadge? badge, string language, int? width, CancellationToken cancellationToken)
     {
         var targetWidth = Math.Clamp(width ?? 400, 80, 780);
-        var key = $"p|{posterPath}|{title}|{badge?.Tag}|{targetWidth}";
+        var key = $"p|{posterPath}|{title}|{badge?.Tag}|{language}|{targetWidth}";
         if (TryGetCached(key, out var cached))
         {
             return cached;
@@ -61,7 +63,7 @@ public class PosterRenderer
         byte[] result;
         try
         {
-            result = Render(source, title, badge, targetWidth);
+            result = Render(source, title, badge, language, targetWidth);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -104,7 +106,7 @@ public class PosterRenderer
         return data;
     }
 
-    private byte[] Render(byte[]? source, string title, PosterBadge? badge, int width)
+    private byte[] Render(byte[]? source, string title, PosterBadge? badge, string language, int width)
     {
         var height = width * 3 / 2;
         using var surface = SKSurface.Create(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul))
@@ -129,7 +131,7 @@ public class PosterRenderer
 
         if (badge is not null)
         {
-            DrawBadge(canvas, width, height, badge);
+            DrawBadge(canvas, width, height, badge, language);
         }
 
         using var snapshot = surface.Snapshot();
@@ -139,9 +141,12 @@ public class PosterRenderer
 
     // Icon on a colored disc, label and progress bar, over a gradient that keeps them readable on any poster.
     // Sized to be read from across the room on a TV.
-    private void DrawBadge(SKCanvas canvas, int width, int height, PosterBadge badge)
+    private void DrawBadge(SKCanvas canvas, int width, int height, PosterBadge badge, string language)
     {
-        var (text, color) = Style(badge);
+        var (english, color) = Style(badge);
+        var text = badge is { State: BadgeState.Downloading, Percent: { } done }
+            ? Localizer.Translate(language, "Downloading {0}%", done)
+            : Localizer.Translate(language, english);
         var margin = width * 0.05f;
         var disc = width * 0.135f;
         var bar = badge.Percent is null ? 0f : Math.Max(3f, width * 0.024f);
@@ -190,9 +195,9 @@ public class PosterRenderer
             canvas.DrawRoundRect(track, bar / 2, bar / 2, trackPaint);
             if (percent > 0)
             {
-                var done = SKRect.Create(track.Left, track.Top, Math.Max(bar, track.Width * percent / 100f), bar);
-                using var donePaint = new SKPaint { Color = badge.State == BadgeState.Paused ? new SKColor(0xd4, 0xd4, 0xd8) : color, IsAntialias = true };
-                canvas.DrawRoundRect(done, bar / 2, bar / 2, donePaint);
+                var filled = SKRect.Create(track.Left, track.Top, Math.Max(bar, track.Width * percent / 100f), bar);
+                using var donePaint = new SKPaint { Color = badge.State is BadgeState.Paused or BadgeState.Stalled ? new SKColor(0xd4, 0xd4, 0xd8) : color, IsAntialias = true };
+                canvas.DrawRoundRect(filled, bar / 2, bar / 2, donePaint);
             }
         }
     }
@@ -263,9 +268,8 @@ public class PosterRenderer
                 Line(0.7f, 0, 0.7f, 0.14f);
                 break;
             case BadgeState.Stalled:
-                // Exclamation mark.
-                Line(0.5f, 0, 0.5f, 0.6f);
-                Line(0.5f, 0.97f, 0.5f, 0.98f);
+                // Hourglass.
+                Line(0.1f, 0, 0.9f, 0, 0.1f, 1, 0.9f, 1, 0.1f, 0);
                 break;
             case BadgeState.Available:
                 // Check mark.
@@ -355,13 +359,13 @@ public class PosterRenderer
         BadgeState.Request => ("Request", new SKColor(0x4f, 0x46, 0xe5)),
         BadgeState.RequestMore => ("Request more", new SKColor(0x4f, 0x46, 0xe5)),
         BadgeState.Requested => ("Requested", new SKColor(0xb4, 0x53, 0x09)),
-        BadgeState.Downloading => (badge.Percent is { } p ? string.Create(CultureInfo.InvariantCulture, $"Downloading {p}%") : "Downloading", new SKColor(0x25, 0x63, 0xeb)),
+        BadgeState.Downloading => ("Downloading", new SKColor(0x25, 0x63, 0xeb)),
         BadgeState.Queued => ("Queued", new SKColor(0x52, 0x52, 0x5b)),
         BadgeState.Paused => ("Paused", new SKColor(0x52, 0x52, 0x5b)),
         BadgeState.Searching => ("Searching", new SKColor(0x52, 0x52, 0x5b)),
         BadgeState.Importing => ("Importing", new SKColor(0x0f, 0x76, 0x6e)),
         BadgeState.Unreleased => ("Not released", new SKColor(0x52, 0x52, 0x5b)),
-        BadgeState.Stalled => ("Stalled", new SKColor(0xdc, 0x26, 0x26)),
+        BadgeState.Stalled => ("Not available yet", new SKColor(0x52, 0x52, 0x5b)),
         _ => ("Available", new SKColor(0x15, 0x80, 0x3d))
     };
 

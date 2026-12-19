@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using Jellyfin.Plugin.JellyseerrRequester.Api;
 using Jellyfin.Plugin.JellyseerrRequester.Configuration;
+using Jellyfin.Plugin.JellyseerrRequester.Localization;
 
 namespace Jellyfin.Plugin.JellyseerrRequester.Jellyseerr;
 
@@ -22,8 +23,16 @@ public static class DownloadAnalyzer
 {
     private const int MaxTracked = 1000;
 
+    // What users see of a stale download: the reason is in the summary, for those who can do something about it.
+    private const string NotAvailableYet = "Not available yet";
+
     // Remaining bytes per download, and since when they haven't changed. Fed every time a title is looked at.
     private static readonly ConcurrentDictionary<string, (long SizeLeft, DateTime Since, DateTime Seen)> _progress = new();
+
+    // How each title's download looked when it was last in the queue, and when it left. Once imported it's gone from
+    // the queue, but Jellyseerr only marks the title as available after its next library scan.
+    private static readonly ConcurrentDictionary<string, (bool Finishing, DateTime? Eta, DateTime Seen, DateTime? Left)> _lastQueued = new();
+    private static readonly TimeSpan ImportGrace = TimeSpan.FromMinutes(30);
 
     private static PluginConfiguration Config => Plugin.Instance?.Configuration ?? new PluginConfiguration();
 
@@ -73,18 +82,30 @@ public static class DownloadAnalyzer
             if (release is not null && release.Value > now)
             {
                 dto.State = "waiting";
-                dto.Short = "Not released yet";
-                dto.Summary = "Waiting for the release on " + release.Value.ToString("d MMM yyyy", CultureInfo.InvariantCulture) + ".";
+                dto.ShortText = new Text("Not released yet");
+                dto.SummaryText = new Text("Waiting for the release on {0:d MMM yyyy}.", release.Value);
+                return dto;
+            }
+
+            if (JustFinished(TitleKey(media, is4K), now))
+            {
+                dto.State = "importing";
+                dto.ShortText = new Text("Importing");
+                dto.SummaryText = new Text("Downloaded, being added to the library.");
                 return dto;
             }
 
             dto.State = "missing";
             dto.Stale = age >= staleAfter;
             var notSent = Int(media["externalServiceId" + suffix]) is null;
-            dto.Summary = notSent
-                ? "Approved, but not sent to " + arr + (dto.Stale ? " after " + Duration(age) : string.Empty) + "."
-                : "Nothing in the download queue" + (dto.Stale ? " for " + Duration(age) : string.Empty) + ": " + arr + " hasn't found a release yet.";
-            dto.Short = dto.Stale ? "Stalled" : "Searching";
+            dto.SummaryText = (notSent, dto.Stale) switch
+            {
+                (true, false) => new Text("Approved, but not sent to {0}.", arr),
+                (true, true) => new Text("Approved, but not sent to {0} after {1}.", arr, Duration(age)),
+                (false, false) => new Text("Nothing in the download queue: {0} hasn't found a release yet.", arr),
+                (false, true) => new Text("Nothing in the download queue for {1}: {0} hasn't found a release yet.", arr, Duration(age))
+            };
+            dto.ShortText = new Text(dto.Stale ? NotAvailableYet : "Searching");
             return dto;
         }
 
@@ -105,62 +126,67 @@ public static class DownloadAnalyzer
         dto.EstimatedCompletion = eta;
         dto.Progress = dto.Size > 0 ? Math.Clamp(1 - ((double)dto.SizeLeft / dto.Size), 0, 1) : null;
         var unchangedFor = Track(Key(media, is4K, items), dto.SizeLeft, now);
-        var percent = dto.Progress is { } p ? ((int)Math.Floor(p * 100)).ToString(CultureInfo.InvariantCulture) + "%" : null;
+        var percent = dto.Progress is { } p ? new Text("{0}%", (int)Math.Floor(p * 100)) : null;
 
-        if (statuses.Any(s => s is "failed" or "warning" or "downloadclientunavailable"))
+        var problem = statuses.Any(s => s is "failed" or "warning" or "downloadclientunavailable");
+        TrackQueued(TitleKey(media, is4K), !problem && (dto.SizeLeft == 0 || dto.Progress >= 0.95), problem ? null : eta, now);
+
+        if (problem)
         {
             dto.State = "stalled";
             dto.Stale = true;
-            dto.Short = "Stalled";
-            dto.Summary = statuses.Contains("failed") ? "The download failed in " + arr + "."
-                : statuses.Contains("downloadclientunavailable") ? "The download client is unavailable."
-                : arr + " reports a problem with the download (stalled, no connections or can't be imported).";
+            dto.ShortText = new Text(NotAvailableYet);
+            dto.SummaryText = statuses.Contains("failed") ? new Text("The download failed in {0}.", arr)
+                : statuses.Contains("downloadclientunavailable") ? new Text("The download client is unavailable.")
+                : new Text("{0} reports a problem with the download (no connections, or it can't be imported).", arr);
         }
         else if (unchangedFor >= staleAfter)
         {
             dto.State = "stalled";
             dto.Stale = true;
-            dto.Short = "Stalled";
-            dto.Summary = dto.SizeLeft == 0
-                ? "Downloaded, but not imported for " + Duration(unchangedFor) + "."
-                : "No progress for " + Duration(unchangedFor) + (percent is null ? "." : ", stuck at " + percent + ".");
+            dto.ShortText = new Text(NotAvailableYet);
+            dto.SummaryText = dto.SizeLeft == 0 ? new Text("Downloaded, but not imported for {0}.", Duration(unchangedFor))
+                : percent is null ? new Text("No progress for {0}.", Duration(unchangedFor))
+                : new Text("No progress for {0}, still at {1}.", Duration(unchangedFor), percent);
         }
         else if (eta is not null && now - eta.Value >= staleAfter)
         {
             dto.State = "stalled";
             dto.Stale = true;
-            dto.Short = "Stalled";
-            dto.Summary = "Overdue: it was expected to finish " + Duration(now - eta.Value) + " ago" + (percent is null ? "." : ", and is at " + percent + ".");
+            dto.ShortText = new Text(NotAvailableYet);
+            dto.SummaryText = percent is null
+                ? new Text("Overdue: it was expected to finish {0} ago.", Duration(now - eta.Value))
+                : new Text("Overdue: it was expected to finish {0} ago, and is at {1}.", Duration(now - eta.Value), percent);
         }
         else if (statuses.All(s => s == "paused"))
         {
             dto.State = "paused";
-            dto.Short = "Paused" + (percent is null ? string.Empty : " · " + percent);
-            dto.Summary = "The download is paused in the download client.";
+            dto.ShortText = percent is null ? new Text("Paused") : new Text("Paused · {0}", percent);
+            dto.SummaryText = new Text("The download is paused in the download client.");
         }
         else if (statuses.All(s => s is "queued" or "delay"))
         {
             dto.State = "queued";
-            dto.Short = "Queued";
-            dto.Summary = "Queued in the download client.";
+            dto.ShortText = new Text("Queued");
+            dto.SummaryText = new Text("Queued in the download client.");
         }
         else if (dto.SizeLeft == 0 || statuses.All(s => s == "completed"))
         {
             dto.State = "importing";
-            dto.Short = "Importing";
-            dto.Summary = "Downloaded, waiting for " + arr + " to import it.";
+            dto.ShortText = new Text("Importing");
+            dto.SummaryText = new Text("Downloaded, waiting for {0} to import it.", arr);
         }
         else
         {
             dto.State = "downloading";
             var left = eta is not null && eta.Value > now ? Duration(eta.Value - now) : null;
-            dto.Short = string.Join(" · ", new[] { percent, left }.Where(x => x is not null));
-            if (dto.Short.Length == 0)
+            (dto.ShortText, dto.SummaryText) = (percent, left) switch
             {
-                dto.Short = "Downloading";
-            }
-
-            dto.Summary = "Downloading" + (percent is null ? string.Empty : ", " + percent) + (left is null ? "." : ", about " + left + " left.");
+                (null, null) => (new Text("Downloading"), new Text("Downloading.")),
+                (null, _) => (left, new Text("Downloading, about {0} left.", left)),
+                (_, null) => (percent, new Text("Downloading, {0}.", percent)),
+                _ => (new Text("{0} · {1}", percent, left), new Text("Downloading, {0}, about {1} left.", percent, left))
+            };
         }
 
         return dto;
@@ -171,20 +197,20 @@ public static class DownloadAnalyzer
     /// </summary>
     /// <param name="span">Duration.</param>
     /// <returns>Text.</returns>
-    public static string Duration(TimeSpan span)
+    public static Text Duration(TimeSpan span)
     {
         if (span.TotalMinutes < 60)
         {
-            return Math.Max(1, (int)span.TotalMinutes).ToString(CultureInfo.InvariantCulture) + " min";
+            return new Text("{0} min", Math.Max(1, (int)span.TotalMinutes));
         }
 
         if (span.TotalHours < 48)
         {
             var h = (int)span.TotalHours;
-            return h.ToString(CultureInfo.InvariantCulture) + " h" + (h < 10 && span.Minutes > 0 ? " " + span.Minutes.ToString(CultureInfo.InvariantCulture) + " min" : string.Empty);
+            return h < 10 && span.Minutes > 0 ? new Text("{0} h {1} min", h, span.Minutes) : new Text("{0} h", h);
         }
 
-        return ((int)span.TotalDays).ToString(CultureInfo.InvariantCulture) + " days";
+        return new Text("{0} days", (int)span.TotalDays);
     }
 
     // Latest approval among the open approved requests (details only: search results don't carry requests).
@@ -206,6 +232,38 @@ public static class DownloadAnalyzer
         }
 
         return latest;
+    }
+
+    private static string TitleKey(JsonNode media, bool is4K) =>
+        (Int(media["id"]) ?? Int(media["tmdbId"]) ?? 0).ToString(CultureInfo.InvariantCulture) + (is4K ? "|4k" : string.Empty);
+
+    private static void TrackQueued(string key, bool finishing, DateTime? eta, DateTime now)
+    {
+        _lastQueued[key] = (finishing, eta, now, null);
+        if (_lastQueued.Count > MaxTracked)
+        {
+            foreach (var old in _lastQueued.Where(kv => now - kv.Value.Seen > TimeSpan.FromDays(1)).Select(kv => kv.Key).ToList())
+            {
+                _lastQueued.TryRemove(old, out _);
+            }
+        }
+    }
+
+    // Whether the download left the queue because it was done, and not long ago.
+    private static bool JustFinished(string key, DateTime now)
+    {
+        if (!_lastQueued.TryGetValue(key, out var last) || now - last.Seen > TimeSpan.FromDays(1))
+        {
+            return false;
+        }
+
+        var left = last.Left ?? now;
+        if (last.Left is null)
+        {
+            _lastQueued.TryUpdate(key, last with { Left = now }, last);
+        }
+
+        return (last.Finishing || last.Eta <= left) && now - left < ImportGrace;
     }
 
     private static string Key(JsonNode media, bool is4K, List<JsonObject> items)

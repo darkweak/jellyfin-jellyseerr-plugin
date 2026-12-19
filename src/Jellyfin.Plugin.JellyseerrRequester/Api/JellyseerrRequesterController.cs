@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.JellyseerrRequester.Configuration;
 using Jellyfin.Plugin.JellyseerrRequester.Jellyseerr;
+using Jellyfin.Plugin.JellyseerrRequester.Localization;
 using Jellyfin.Plugin.JellyseerrRequester.Virtual;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -73,12 +74,13 @@ public class JellyseerrRequesterController : ControllerBase
             DiscoverRows = config.ShowDiscoverRows,
             DownloadsRow = config.ShowDownloadsRow,
             RecommendationsRow = config.ShowRecommendationsRow,
+            DownloadsRefreshSeconds = (int)config.DownloadsRefreshInterval().TotalSeconds,
             PublicUrl = (string.IsNullOrWhiteSpace(config.PublicJellyseerrUrl) ? config.JellyseerrUrl : config.PublicJellyseerrUrl).TrimEnd('/')
         };
 
         if (!dto.Configured)
         {
-            dto.Reason = "Jellyseerr is not configured.";
+            dto.Reason = Localizer.T("Jellyseerr is not configured.");
             return dto;
         }
 
@@ -118,14 +120,17 @@ public class JellyseerrRequesterController : ControllerBase
     /// <param name="mediaType">"movie" or "tv".</param>
     /// <param name="tmdbId">TMDB id.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="live">Whether to wait for the latest download progress.</param>
     /// <returns>The title.</returns>
     [HttpGet("Title/{mediaType}/{tmdbId:int}")]
     [Authorize]
-    public Task<ActionResult<SearchItemDto>> GetTitle([FromRoute] string mediaType, [FromRoute] int tmdbId, CancellationToken cancellationToken)
+    public Task<ActionResult<SearchItemDto>> GetTitle([FromRoute] string mediaType, [FromRoute] int tmdbId, CancellationToken cancellationToken, [FromQuery] bool live = false)
         => Run(async () =>
         {
             RequesterService.EnsureEnabledFor(User);
-            var item = (await _service.GetTitleAsync(ToVirtualId(mediaType, tmdbId), cancellationToken).ConfigureAwait(false)).Item;
+            var id = ToVirtualId(mediaType, tmdbId);
+            var title = live ? _service.GetLiveTitleAsync(id, cancellationToken) : _service.GetTitleAsync(id, cancellationToken);
+            var item = (await title.ConfigureAwait(false)).Item;
             return item.ForUser(RequesterService.ChildBlockReason(User, item));
         });
 
@@ -158,11 +163,12 @@ public class JellyseerrRequesterController : ControllerBase
     /// Gets the titles being downloaded, with their progress; stalled ones first.
     /// </summary>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="live">Whether to wait for the latest progress.</param>
     /// <returns>The Downloads row.</returns>
     [HttpGet("Downloads")]
     [Authorize]
-    public Task<ActionResult<DiscoverResponseDto>> GetDownloads(CancellationToken cancellationToken)
-        => Run(() => _service.DownloadsAsync(User, cancellationToken));
+    public Task<ActionResult<DiscoverResponseDto>> GetDownloads(CancellationToken cancellationToken, [FromQuery] bool live = false)
+        => Run(() => _service.DownloadsAsync(User, live, cancellationToken));
 
     /// <summary>
     /// Removes a title that is being downloaded (e.g. a stalled download), so it can be requested again.
@@ -190,7 +196,7 @@ public class JellyseerrRequesterController : ControllerBase
         {
             RequesterService.EnsureEnabledFor(User);
             return (await _service.GetTitleAsync(new VirtualId(VirtualKind.Series, tmdbId), cancellationToken).ConfigureAwait(false)).Tv
-                ?? throw new JellyseerrException(StatusCodes.Status404NotFound, "Series not found.");
+                ?? throw new JellyseerrException(StatusCodes.Status404NotFound, Localizer.T("Series not found."));
         });
 
     /// <summary>
@@ -218,14 +224,14 @@ public class JellyseerrRequesterController : ControllerBase
         => Run(async () =>
         {
             var (version, user) = await _client.TestConnectionAsync(body.Url, body.ApiKey, cancellationToken).ConfigureAwait(false);
-            return new MessageDto { Message = $"Connected to {JellyseerrClient.ServerNameFor(version)} {version} as {user}." };
+            return new MessageDto { Message = Localizer.T("Connected to {0} {1} as {2}.", JellyseerrClient.ServerNameFor(version), version, user) };
         });
 
     private static VirtualId ToVirtualId(string mediaType, int tmdbId) => mediaType switch
     {
         "movie" => new VirtualId(VirtualKind.Movie, tmdbId),
         "tv" => new VirtualId(VirtualKind.Series, tmdbId),
-        _ => throw new JellyseerrException(StatusCodes.Status400BadRequest, "Invalid media type.")
+        _ => throw new JellyseerrException(StatusCodes.Status400BadRequest, Localizer.T("Invalid media type."))
     };
 
     private async Task<ActionResult<T>> Run<T>(Func<Task<T>> action)
@@ -234,12 +240,17 @@ public class JellyseerrRequesterController : ControllerBase
         {
             return await action().ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
+        {
+            // The user left the page during a refresh: nobody reads the answer, and it's not an error to log.
+            return StatusCode(StatusCodes.Status499ClientClosedRequest);
+        }
         catch (JellyseerrException ex)
         {
             // Never forward a 401 to the Jellyfin web client: it would look like the Jellyfin session expired.
             var status = ex.StatusCode == StatusCodes.Status401Unauthorized ? StatusCodes.Status502BadGateway : ex.StatusCode;
             var message = ex.StatusCode == StatusCodes.Status401Unauthorized
-                ? "Jellyseerr rejected the API key. Check the plugin settings."
+                ? Localizer.T("Jellyseerr rejected the API key. Check the plugin settings.")
                 : ex.Message;
             return StatusCode(status, new { message });
         }

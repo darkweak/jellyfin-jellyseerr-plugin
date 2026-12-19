@@ -38,7 +38,7 @@ public enum BadgeState
     /// <summary>Not released yet.</summary>
     Unreleased,
 
-    /// <summary>The download looks stuck.</summary>
+    /// <summary>The download looks stuck: shown as not available yet.</summary>
     Stalled,
 
     /// <summary>In the library.</summary>

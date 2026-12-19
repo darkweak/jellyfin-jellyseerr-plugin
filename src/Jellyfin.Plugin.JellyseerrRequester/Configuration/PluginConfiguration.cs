@@ -32,6 +32,12 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool InjectIntoSearch { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets a value indicating whether Jellyseerr titles are added to "More Like This" on movie and show pages
+    /// (server-side, in every client that has it).
+    /// </summary>
+    public bool InjectIntoSimilar { get; set; } = true;
+
+    /// <summary>
     /// Gets or sets the maximum number of Jellyseerr titles added per search, per type (movies, shows).
     /// </summary>
     public int MaxResults { get; set; } = 20;
@@ -89,6 +95,17 @@ public class PluginConfiguration : BasePluginConfiguration
     /// in the download queue, is shown as stalled.
     /// </summary>
     public int StaleAfterHours { get; set; } = 24;
+
+    /// <summary>
+    /// Gets or sets how often, in seconds, download progress is refreshed while a user is looking at it.
+    /// </summary>
+    public int DownloadsRefreshSeconds { get; set; } = 5;
+
+    /// <summary>
+    /// Gets the refresh interval within its limits.
+    /// </summary>
+    /// <returns>Interval.</returns>
+    public TimeSpan DownloadsRefreshInterval() => TimeSpan.FromSeconds(Math.Clamp(DownloadsRefreshSeconds, 2, 60));
 
     /// <summary>
     /// Gets or sets a value indicating whether a Downloads row (requests being downloaded, with their progress)

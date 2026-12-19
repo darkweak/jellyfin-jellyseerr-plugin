@@ -2,8 +2,8 @@
  * Jellyseerr Requester - Jellyfin web client integration.
  * Jellyseerr titles are added to search results by the server, so they work in every client
  * (requesting there = adding to favorites). In Jellyfin web, this script also adds a "Request"
- * button with a season picker to their detail pages, and rows to the home page: Downloads (progress, stalled
- * downloads, Remove), Recommended for you, Trending and Popular.
+ * button with a season picker to their detail pages, and rows to the home page: Downloads (progress,
+ * Remove), Recommended for you, Trending and Popular.
  * Works the same with Jellyseerr and Seerr (same API).
  */
 (function () {
@@ -37,7 +37,8 @@
         missing: { label: 'Searching', icon: 'search', tone: 'idle' },
         importing: { label: 'Importing', icon: 'save_alt', tone: 'importing' },
         waiting: { label: 'Not released', icon: 'event', tone: 'idle' },
-        stalled: { label: 'Stalled', icon: 'priority_high', tone: 'stalled' }
+        // Stuck, or nothing found for long: what to do about it is in its details.
+        stalled: { label: 'Not available yet', icon: 'hourglass_empty', tone: 'idle' }
     };
     // Label of the disabled Request button when the title can't be requested.
     var DONE_LABEL = {
@@ -49,6 +50,7 @@
     };
 
     var state = {
+        language: null,
         config: null,
         configUserId: null,
         configPromise: null,
@@ -61,7 +63,11 @@
         downloadsPromise: null,
         recommendations: null,
         recommendationsAt: 0,
-        recommendationsPromise: null
+        recommendationsPromise: null,
+        // The open dialog's download panel: { mediaType, tmdbId, update(title) }.
+        dialog: null,
+        // Last live refresh of the Downloads row and of the title being looked at.
+        live: { row: { at: 0, busy: false, failures: 0 }, title: { at: 0, busy: false, failures: 0 } }
     };
     var DOWNLOADS_TTL = 60 * 1000;
     // Short: they change after each title watched.
@@ -73,6 +79,130 @@
         { list: 'tv', title: 'Popular TV Shows' }
     ];
     var DISCOVER_TTL = 5 * 60 * 1000;
+
+    // A row that couldn't be loaded is tried again soon, rather than staying away for as long as a loaded one is kept.
+    var RETRY_AFTER = 5 * 1000;
+
+    // ---------------------------------------------------------------- language
+
+    // Texts are written in English in the code; French has their translations. Jellyfin web says which language
+    // it's displayed in on <html lang>; the server is told with a cookie, for what it writes itself (see Localizer.cs).
+    var FRENCH = {
+        // Same wording as the poster badges (Localizer.French.cs).
+        'Request': 'Demander',
+        'Requested': 'Demandé',
+        'Downloading': 'Téléchar\u00adgement', // Can break there on narrow cards.
+        'Partly available': 'Disponible en partie',
+        'Available': 'Disponible',
+        'Blocked': 'Bloqué',
+        'Queued': 'En attente',
+        'Paused': 'En pause',
+        'Searching': 'Recherche',
+        'Importing': 'Importation',
+        'Not released': 'Pas encore sorti',
+        'Not available yet': 'Pas encore disponible',
+        'Already requested': 'Déjà demandé',
+        'Already available': 'Déjà disponible',
+        'Can\'t be requested': 'Ne peut pas être demandé',
+
+        // Home page rows.
+        'Trending': 'Tendances',
+        'Popular Movies': 'Films populaires',
+        'Popular TV Shows': 'Séries populaires',
+        'Recommended for you': 'Recommandé pour vous',
+        'Downloads': 'Téléchargements',
+        'Downloads · {0} not available yet': 'Téléchargements · pas encore disponibles : {0}',
+        'Open in {0}': 'Ouvrir dans {0}',
+        'Scroll left': 'Défiler vers la gauche',
+        'Scroll right': 'Défiler vers la droite',
+        'In your library': 'Dans votre médiathèque',
+        '{0}, in your library': '{0}, dans votre médiathèque',
+        '{0}, from {1}': '{0}, depuis {1}',
+        'Requested by {0}.': 'Demandé par {0}.',
+
+        // Download progress.
+        '{0}%': '{0} %',
+        '{0} s': '{0} s',
+        '{0} min': '{0} min',
+        '{0} min {1} s': '{0} min {1} s',
+        '{0} h': '{0} h',
+        '{0} h {1} min': '{0} h {1} min',
+        '{0} days': '{0} jours',
+        '{0} left': 'encore {0}',
+        'for {0}': 'depuis {0}',
+        'Requested {0} ago': 'Demandé il y a {0}',
+        '{0} of {1}': '{0} sur {1}',
+        'B': 'o', 'KB': 'Ko', 'MB': 'Mo', 'GB': 'Go', 'TB': 'To',
+        'Searching for a release': 'Recherche d\'une version',
+        'Download finished. It\'s now in the library.': 'Téléchargement terminé. Le titre est maintenant dans la médiathèque.',
+        'This download is no longer in progress.': 'Ce téléchargement n\'est plus en cours.',
+
+        // Removing downloads.
+        'Remove download': 'Retirer le téléchargement',
+        'Cancel requests': 'Annuler les demandes',
+        'Removes it from {0} and {1}, so it can be requested again.': 'Le retire de {0} et de {1}, pour pouvoir le demander à nouveau.',
+        'Cancels the open season requests. Seasons already available are kept.': 'Annule les demandes de saisons en cours. Les saisons déjà disponibles sont conservées.',
+        'Click again to confirm': 'Cliquez à nouveau pour confirmer',
+        'Removing…': 'Retrait…',
+        'Removed.': 'Retiré.',
+
+        // Request dialog.
+        'Request with {0}': 'Demander avec {0}',
+        'Request in 4K': 'Demander en 4K',
+        'Requesting…': 'Envoi de la demande…',
+        'Request submitted.': 'Demande envoyée.',
+        'Quality': 'Qualité',
+        'Standard': 'Standard',
+        'TV series': 'Série',
+        'Movie': 'Film',
+        'Close': 'Fermer',
+        'Read more': 'Lire la suite',
+        'Your account can\'t request from Jellyseerr. Ask your server admin.': 'Votre compte ne peut pas faire de demandes dans Jellyseerr. Contactez l\'administrateur du serveur.',
+        'Loading seasons': 'Chargement des saisons',
+        'Seasons': 'Saisons',
+        'Season {0}': 'Saison {0}',
+        '1 episode': '1 épisode',
+        '{0} episodes': '{0} épisodes',
+        'Clear': 'Tout désélectionner',
+        'Select all': 'Tout sélectionner',
+        'Select a season': 'Sélectionnez une saison',
+        'Request 1 season': 'Demander 1 saison',
+        'Request {0} seasons': 'Demander {0} saisons',
+        'Request all {0} seasons': 'Demander les {0} saisons',
+        'Request 1 season in 4K': 'Demander 1 saison en 4K',
+        'Request {0} seasons in 4K': 'Demander {0} saisons en 4K',
+        'Request all {0} seasons in 4K': 'Demander les {0} saisons en 4K',
+        'Jellyseerr has no seasons for this show yet.': 'Jellyseerr n\'a pas encore de saisons pour cette série.',
+        'Every season is already requested or available.': 'Toutes les saisons sont déjà demandées ou disponibles.',
+        'Every season is already requested or available in 4K.': 'Toutes les saisons sont déjà demandées ou disponibles en 4K.',
+        'Could not load seasons: {0}': 'Impossible de charger les saisons : {0}',
+        'Not signed in': 'Non connecté'
+    };
+
+    function isFrench() {
+        return /^fr\b/i.test(document.documentElement.lang || navigator.language || '');
+    }
+
+    // Translates a text, with {0}, {1}… replaced by the other arguments.
+    function t(english) {
+        var args = arguments;
+        return ((isFrench() && FRENCH[english]) || english).replace(/\{(\d)\}/g, function (_, i) { return args[Number(i) + 1]; });
+    }
+
+    // "45.3", "45,3" in French.
+    function formatNumber(value, decimals) {
+        var text = value.toFixed(decimals);
+        return isFrench() ? text.replace('.', ',') : text;
+    }
+
+    // Sent with every call to the server, images included, so that all of the page is in one language.
+    function shareLanguage() {
+        var language = (document.documentElement.lang || '').split('-')[0];
+        if (/^[a-z]{2,3}$/i.test(language) && language !== state.language) {
+            state.language = language;
+            document.cookie = 'jsr-lang=' + language + '; path=/; SameSite=Lax';
+        }
+    }
 
     // ---------------------------------------------------------------- utils
 
@@ -109,6 +239,47 @@
         return (download.stale && DOWNLOAD_STATES.stalled) || DOWNLOAD_STATES[download.state] || DOWNLOAD_STATES.downloading;
     }
 
+    // "45.3%", or nothing where a percentage says nothing: queued hasn't started and importing is done.
+    function downloadPercent(d) {
+        return d.progress != null && (d.stale || (d.state !== 'queued' && d.state !== 'importing'))
+            ? t('{0}%', formatNumber(Math.floor(d.progress * 1000) / 10, 1)) : '';
+    }
+
+    // Counts down between refreshes, from the completion time Radarr or Sonarr estimate.
+    function timeLeft(d) {
+        var end = d.state === 'downloading' && !d.stale && d.estimatedCompletion ? Date.parse(d.estimatedCompletion) : NaN;
+        var s = Math.round((end - Date.now()) / 1000);
+        if (isNaN(s) || s < 1) {
+            return '';
+        }
+        var m = Math.floor(s / 60);
+        var h = Math.floor(m / 60);
+        return s < 60 ? t('{0} s', s)
+            : m < 10 ? t('{0} min {1} s', m, s % 60)
+            : m < 60 ? t('{0} min', m)
+            : h < 48 ? (m % 60 ? t('{0} h {1} min', h, m % 60) : t('{0} h', h))
+            : t('{0} days', Math.round(h / 24));
+    }
+
+    // What the state alone doesn't say: "45.3% · 4 min 20 s". Short for cards; on narrow ones
+    // it wraps before the time, never inside it.
+    function downloadDetail(d) {
+        var detail = [downloadPercent(d), timeLeft(d)].filter(Boolean).map(function (x) { return x.replace(/ /g, '\u00a0'); }).join(' · ');
+        return detail || (d.since && d.state === 'missing' ? t('for {0}', elapsed(d.since)) : '');
+    }
+
+    function formatSize(bytes) {
+        var units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        var i = bytes > 0 ? Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024))) : 0;
+        return formatNumber(bytes / Math.pow(1024, i), i > 2 ? 2 : 0) + ' ' + t(units[i]);
+    }
+
+    function setText(el, text) {
+        if (el && el.textContent !== text) {
+            el.textContent = text;
+        }
+    }
+
     function apiClient() {
         return window.ApiClient || null;
     }
@@ -125,13 +296,14 @@
     function api(method, path, body) {
         var client = apiClient();
         if (!client || !client.accessToken || !client.accessToken()) {
-            return Promise.reject(new Error('Not signed in'));
+            return Promise.reject(new Error(t('Not signed in')));
         }
 
         var options = {
             method: method,
             headers: {
                 'Accept': 'application/json',
+                'Accept-Language': document.documentElement.lang || navigator.language || 'en',
                 'Authorization': 'MediaBrowser Token="' + client.accessToken() + '"'
             }
         };
@@ -167,6 +339,13 @@
             return state.configPromise;
         }
 
+        if (state.configUserId !== userId) {
+            // Someone else signed in: nothing of the previous user may show.
+            ['discover', 'downloads', 'recommendations'].forEach(function (list) {
+                state[list] = null;
+                state[list + 'Promise'] = null;
+            });
+        }
         state.configUserId = userId;
         state.configPromise = api('GET', 'Config').then(function (config) {
             state.config = config;
@@ -234,8 +413,8 @@
             '#' + BUTTON_ID + ':focus-visible{outline:2px solid #a5b4fc;outline-offset:2px;}',
             '#' + BUTTON_ID + ' .material-icons{font-size:1.35em;}',
             '#' + BUTTON_ID + '[aria-busy="true"]{opacity:.7;cursor:progress;}',
-            '#' + BUTTON_ID + '.jsr-btn-stalled{background:#dc2626;}',
-            '#' + BUTTON_ID + '.jsr-btn-stalled:hover{background:#ef4444;}',
+            '#' + BUTTON_ID + '.jsr-btn-stalled{background:#52525b;}',
+            '#' + BUTTON_ID + '.jsr-btn-stalled:hover{background:#71717a;}',
             '#' + BUTTON_ID + '.jsr-btn-downloading{background:#2563eb;}',
             '#' + BUTTON_ID + '.jsr-btn-downloading:hover{background:#3b82f6;}',
             '#' + BUTTON_ID + '.jsr-floating{position:fixed;right:1.5em;bottom:1.5em;z-index:1000;box-shadow:0 8px 24px rgba(0,0,0,.4);}',
@@ -247,13 +426,13 @@
             // Home page rows. Card size and text come from Jellyfin's own card classes.
             '.jsr-discover-head{display:flex;align-items:center;gap:.5em;}',
             '.jsr-discover-head .sectionTitle{margin-right:auto;}',
-            '.jsr-discover-link{display:inline-flex;align-items:center;gap:.25em;font-size:.9em;opacity:.75;color:inherit;text-decoration:none;}',
+            '.jsr-discover-link{flex:none;white-space:nowrap;display:inline-flex;align-items:center;gap:.25em;font-size:.9em;opacity:.75;color:inherit;text-decoration:none;}',
             '.jsr-discover-link:hover{opacity:1;text-decoration:underline;}',
             '.jsr-discover-link .material-icons{font-size:1.1em;}',
             '.jsr-discover-nav{display:inline-flex;align-items:center;justify-content:center;width:2.2em;height:2.2em;padding:0;border:0;border-radius:999px;background:none;color:inherit;cursor:pointer;opacity:.75;}',
             '.jsr-discover-nav:hover{opacity:1;background:rgba(128,128,128,.2);}',
             '@media (hover:none){.jsr-discover-nav{display:none;}}',
-            '.jsr-discover-track{display:flex;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x proximity;scrollbar-width:none;padding-top:.6em;padding-bottom:.4em;}',
+            '.jsr-discover-track{display:flex;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x proximity;scroll-padding:0 3.3%;scrollbar-width:none;padding-top:.6em;padding-bottom:.4em;}',
             '.jsr-discover-track::-webkit-scrollbar{display:none;}',
             '.jsr-discover-track>.card{flex:none;scroll-snap-align:start;color:inherit;text-decoration:none;}',
             '.jsr-discover-track .cardImageContainer{overflow:hidden;}',
@@ -264,22 +443,22 @@
             'button.card.jsr-dl-card{border:0;padding:0;background:none;font:inherit;text-align:inherit;cursor:pointer;}',
             // Download status on a card: icon on a colored disc, state, details and progress, like the poster badges.
             '.jsr-card-status{--jsr-tone:#2563eb;position:absolute;left:0;right:0;bottom:0;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:.15em .5em;padding:2.6em .6em .6em;color:#fff;text-align:left;line-height:1.25;background:linear-gradient(to bottom,transparent,rgba(0,0,0,.76) 45%,rgba(0,0,0,.92));}',
-            '.jsr-card-status.jsr-tone-stalled{--jsr-tone:#dc2626;}',
             '.jsr-card-status.jsr-tone-importing{--jsr-tone:#0f766e;}',
             '.jsr-card-status.jsr-tone-idle{--jsr-tone:#52525b;}',
             '.jsr-card-disc{display:flex;align-items:center;justify-content:center;width:1.9em;height:1.9em;border-radius:999px;background:var(--jsr-tone);}',
             '.jsr-card-disc .material-icons{font-size:1.2em;}',
             '.jsr-card-state{min-width:0;}',
             '.jsr-card-state b,.jsr-card-state span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
-            '.jsr-card-state b{font-size:.95em;font-weight:700;}',
-            '.jsr-card-state span{font-size:.8em;color:rgba(255,255,255,.85);}',
+            '.jsr-card-state b{font-size:.95em;font-weight:700;white-space:normal;}',
+            '.jsr-card-state span{font-size:.8em;color:rgba(255,255,255,.85);white-space:normal;}',
+            '@media (max-width:600px){.jsr-card-status{column-gap:.35em;padding-left:.45em;padding-right:.45em;}.jsr-card-disc{width:1.5em;height:1.5em;}.jsr-card-state b{font-size:.85em;}}',
             '.jsr-card-bar{grid-column:1/-1;height:.3em;margin-top:.35em;border-radius:999px;background:rgba(255,255,255,.27);overflow:hidden;}',
             '.jsr-card-bar>span{display:block;height:100%;border-radius:999px;background:var(--jsr-tone);}',
+            '.jsr-card-bar>span,.jsr-dl-bar>span{transition:width .8s ease-out;}',
             '.jsr-tone-active .jsr-card-bar>span{background:#3b82f6;}',
             '.jsr-tone-idle .jsr-card-bar>span{background:#d4d4d8;}',
             // Two lines, so the title in "Because you watched…" isn't cut off.
             '.jsr-recommendations .cardText-secondary{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;line-height:1.3;height:auto;}',
-            '.jsr-tone-stalled .jsr-card-bar>span{background:#ef4444;}',
             '.jsr-discover-track>.card:focus-visible .cardScalable{outline:3px solid #a5b4fc;outline-offset:2px;border-radius:.2em;}',
 
             // Dialog.
@@ -325,17 +504,17 @@
             '.jsr-pill-active{--jsr-c:var(--jsr-s3);--jsr-b:var(--jsr-s3b);}',
             '.jsr-pill-importing{--jsr-c:var(--jsr-s4);--jsr-b:var(--jsr-s4b);}',
             '.jsr-pill-idle{--jsr-c:var(--jsr-muted);--jsr-b:var(--jsr-raised-hover);}',
-            '.jsr-pill-6,.jsr-pill-stalled{--jsr-c:var(--jsr-s6);--jsr-b:var(--jsr-s6b);}',
+            '.jsr-pill-6{--jsr-c:var(--jsr-s6);--jsr-b:var(--jsr-s6b);}',
             // Download panel in the dialog.
             '.jsr-dl{padding:.85em 1em;border-radius:10px;background:var(--jsr-s3b);}',
-            '.jsr-dl.jsr-stale{background:var(--jsr-s6b);}',
+            '.jsr-dl.jsr-stale{background:var(--jsr-raised);}',
             '.jsr-dl-head{display:flex;align-items:center;gap:.5em;font-weight:600;}',
             '.jsr-dl-head .material-icons{font-size:1.3em;color:var(--jsr-s3);}',
-            '.jsr-dl.jsr-stale .jsr-dl-head .material-icons{color:var(--jsr-s6);}',
+            '.jsr-dl.jsr-stale .jsr-dl-head .material-icons{color:var(--jsr-muted);}',
             '.jsr-dl-age{margin-left:auto;font-weight:400;font-size:.85em;color:var(--jsr-muted);}',
             '.jsr-dl-bar{height:.4em;margin-top:.7em;border-radius:999px;background:var(--jsr-raised-hover);overflow:hidden;}',
             '.jsr-dl-bar>span{display:block;height:100%;border-radius:999px;background:var(--jsr-s3);}',
-            '.jsr-dl.jsr-stale .jsr-dl-bar>span{background:var(--jsr-s6);}',
+            '.jsr-dl.jsr-stale .jsr-dl-bar>span{background:var(--jsr-muted);}',
             '.jsr-dl-text{margin-top:.55em;line-height:1.45;font-size:.92em;color:var(--jsr-muted);}',
             '.jsr-dl-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.5em 1em;margin-top:.8em;}',
             '.jsr-dl-actions .jsr-row-sub{white-space:normal;}',
@@ -376,7 +555,7 @@
             '.jsr-dialog{animation:jsr-pop .26s cubic-bezier(.16,1,.3,1);}',
             '.jsr-skel{animation:jsr-pulse 1.2s ease-in-out infinite alternate;}',
             '}',
-            '@media (prefers-reduced-motion:reduce){.jsr-toast,.jsr-btn,.jsr-row,#' + BUTTON_ID + '{transition:none;}}',
+            '@media (prefers-reduced-motion:reduce){.jsr-toast,.jsr-btn,.jsr-row,.jsr-card-bar>span,.jsr-dl-bar>span,#' + BUTTON_ID + '{transition:none;}}',
             '@keyframes jsr-fade{from{opacity:0;}}',
             '@keyframes jsr-pop{from{opacity:0;transform:translateY(12px) scale(.98);}}',
             '@keyframes jsr-pulse{to{opacity:.45;}}',
@@ -458,6 +637,7 @@
             var current = id && parseVirtualId(id);
             var mode = st.requestable ? 'request' : st.download ? (st.download.stale ? 'stalled' : 'downloading') : null;
             if (mode && current && JSON.stringify(current) === JSON.stringify(virtualId)) {
+                state.pageDownload = st.download ? JSON.stringify(virtualId) : null;
                 placeButton(virtualId, mode, st.download);
             } else if (!mode) {
                 removeButton();
@@ -469,9 +649,13 @@
         var page = visibleDetailPage();
         var container = page && page.querySelector('.mainDetailButtons, .detailButtons');
         var btn = document.getElementById(BUTTON_ID);
-        var key = JSON.stringify(virtualId) + mode;
+        var key = JSON.stringify(virtualId) + mode + (download ? downloadState(download).label : '');
         if (btn && btn.getAttribute('data-key') === key
             && ((container && container.contains(btn)) || (!container && btn.classList.contains('jsr-floating')))) {
+            if (mode === 'downloading') {
+                setText(btn.lastChild, downloadDetail(download) || t(downloadState(download).label));
+                btn.title = download.summary || '';
+            }
             return;
         }
         if (btn) {
@@ -484,11 +668,11 @@
         btn.setAttribute('data-key', key);
         var serverName = (state.config && state.config.serverName) || 'Jellyseerr';
         if (mode === 'request') {
-            btn.innerHTML = icon('add') + '<span>Request</span>';
-            btn.title = 'Request with ' + serverName;
+            btn.innerHTML = icon('add') + '<span>' + t('Request') + '</span>';
+            btn.title = t('Request with {0}', serverName);
         } else {
             btn.innerHTML = icon(downloadState(download).icon) + '<span></span>';
-            btn.lastChild.textContent = mode === 'stalled' ? 'Stalled' : (download.short || 'Downloading');
+            btn.lastChild.textContent = (mode === 'downloading' && downloadDetail(download)) || t(downloadState(download).label);
             btn.title = download.summary || '';
         }
         var variant = mode === 'request' ? '' : mode === 'stalled' ? ' jsr-btn-stalled' : ' jsr-btn-downloading';
@@ -515,6 +699,8 @@
     }
 
     function tick() {
+        shareLanguage();
+        liveTick();
         if (apiClient() && isHomeRoute()) {
             getConfig().then(function (config) {
                 if (config.configured && config.downloadsRow) {
@@ -562,26 +748,42 @@
         return null;
     }
 
-    function loadDiscover() {
-        if (state.discover && Date.now() - state.discoverAt < DISCOVER_TTL) {
-            return Promise.resolve(state.discover);
+    // Loads a home page list once for all callers, and keeps it for ttl. fetchList resolves to the list.
+    function loadList(name, ttl, fetchList) {
+        if (state[name] && Date.now() - state[name + 'At'] < ttl) {
+            return Promise.resolve(state[name]);
         }
-        if (!state.discoverPromise) {
-            state.discoverPromise = Promise.all(DISCOVER_ROWS.map(function (row) {
-                return api('GET', 'Discover/' + row.list).then(function (res) {
-                    return (res && res.results) || [];
-                }, function (err) {
-                    console.warn('Jellyseerr Requester: could not load ' + row.list, err);
+        if (!state[name + 'Promise']) {
+            var userId = currentUserId();
+            var failed = false;
+            var promise = fetchList(function (err) {
+                console.warn('Jellyseerr Requester: could not load ' + name, err);
+                failed = true;
+                return [];
+            }).then(function (list) {
+                if (state[name + 'Promise'] !== promise || currentUserId() !== userId) {
                     return [];
-                });
-            })).then(function (lists) {
-                state.discover = lists;
-                state.discoverAt = Date.now();
-                state.discoverPromise = null;
-                return lists;
+                }
+                state[name] = list;
+                state[name + 'At'] = Date.now() - (failed ? ttl - RETRY_AFTER : 0);
+                state[name + 'Promise'] = null;
+                return list;
             });
+            state[name + 'Promise'] = promise;
         }
-        return state.discoverPromise;
+        return state[name + 'Promise'];
+    }
+
+    function resultsOf(res) {
+        return (res && res.results) || [];
+    }
+
+    function loadDiscover() {
+        return loadList('discover', DISCOVER_TTL, function (onError) {
+            return Promise.all(DISCOVER_ROWS.map(function (row) {
+                return api('GET', 'Discover/' + row.list).then(resultsOf).catch(onError);
+            }));
+        });
     }
 
     function ensureDiscoverRows(config) {
@@ -599,7 +801,7 @@
             wrap.className = 'jsr-discover';
             DISCOVER_ROWS.forEach(function (row, i) {
                 if (lists[i] && lists[i].length) {
-                    wrap.appendChild(discoverSection(row, lists[i], config));
+                    wrap.appendChild(discoverSection({ list: row.list, title: t(row.title) }, lists[i], config));
                 }
             });
             if (wrap.childNodes.length) {
@@ -609,43 +811,15 @@
     }
 
     function loadDownloads() {
-        if (state.downloads && Date.now() - state.downloadsAt < DOWNLOADS_TTL) {
-            return Promise.resolve(state.downloads);
-        }
-        if (!state.downloadsPromise) {
-            state.downloadsPromise = api('GET', 'Downloads').then(function (res) {
-                return (res && res.results) || [];
-            }, function (err) {
-                console.warn('Jellyseerr Requester: could not load downloads', err);
-                return [];
-            }).then(function (list) {
-                state.downloads = list;
-                state.downloadsAt = Date.now();
-                state.downloadsPromise = null;
-                return list;
-            });
-        }
-        return state.downloadsPromise;
+        return loadList('downloads', DOWNLOADS_TTL, function (onError) {
+            return api('GET', 'Downloads').then(resultsOf).catch(onError);
+        });
     }
 
     function loadRecommendations() {
-        if (state.recommendations && Date.now() - state.recommendationsAt < RECOMMENDATIONS_TTL) {
-            return Promise.resolve(state.recommendations);
-        }
-        if (!state.recommendationsPromise) {
-            state.recommendationsPromise = api('GET', 'Recommendations').then(function (res) {
-                return (res && res.results) || [];
-            }, function (err) {
-                console.warn('Jellyseerr Requester: could not load recommendations', err);
-                return [];
-            }).then(function (list) {
-                state.recommendations = list;
-                state.recommendationsAt = Date.now();
-                state.recommendationsPromise = null;
-                return list;
-            });
-        }
-        return state.recommendationsPromise;
+        return loadList('recommendations', RECOMMENDATIONS_TTL, function (onError) {
+            return api('GET', 'Recommendations').then(resultsOf).catch(onError);
+        });
     }
 
     // Based on what the user watched and liked. Sits between the Downloads and Trending rows.
@@ -663,12 +837,154 @@
             }
             var wrap = document.createElement('div');
             wrap.className = 'jsr-recommendations';
-            wrap.appendChild(discoverSection({ list: 'recommendations', title: 'Recommended for you', noLink: true }, items, config));
+            wrap.appendChild(discoverSection({ list: 'recommendations', title: t('Recommended for you'), noLink: true }, items, config));
             target.insertBefore(wrap, target.querySelector('.jsr-discover'));
         });
     }
 
-    // Requests being downloaded, stalled ones first. Sits above the Trending rows; refreshed on each home visit.
+    // ---------------------------------------------------------------- live download progress
+
+    // Runs fn when its interval has passed, one at a time; waits longer after each failure, up to a minute.
+    function refreshLive(live, fn) {
+        var seconds = (state.config && state.config.downloadsRefreshSeconds) || 5;
+        var wait = Math.min(60, seconds * Math.pow(2, live.failures)) * 1000;
+        if (live.busy || Date.now() - live.at < wait) {
+            return;
+        }
+        live.busy = true;
+        live.at = Date.now();
+        fn().then(function () { live.failures = 0; }, function () { live.failures++; }).then(function () { live.busy = false; });
+    }
+
+    // Called on every tick: refreshes the downloads on screen, and counts their time left down in between.
+    function liveTick() {
+        if (document.hidden || !apiClient()) {
+            return;
+        }
+
+        var row = isHomeRoute() && homeSectionsContainer() && homeSectionsContainer().querySelector('.jsr-downloads');
+        if (row) {
+            updateDownloadCards(row);
+            refreshLive(state.live.row, function () {
+                return api('GET', 'Downloads?live=true').then(function (res) {
+                    state.downloads = (res && res.results) || [];
+                    state.downloadsAt = Date.now();
+                    if (document.contains(row)) {
+                        applyDownloads(row);
+                    }
+                });
+            });
+        }
+
+        // The title in the open dialog, otherwise the one whose page this is.
+        var pageId = parseVirtualId(currentDetailsId());
+        var target = state.dialog || pageId;
+        var shown = state.dialog ? true : pageId && state.pageDownload === JSON.stringify(pageId);
+        if (!target || !shown) {
+            return;
+        }
+        if (state.dialog) {
+            state.dialog.update();
+        }
+        refreshLive(state.live.title, function () {
+            return api('GET', 'Title/' + target.mediaType + '/' + target.tmdbId + '?live=true').then(function (title) {
+                if (state.dialog && state.dialog === target) {
+                    state.dialog.update(title);
+                }
+                if (pageId && pageId.tmdbId === title.id && pageId.mediaType === title.mediaType) {
+                    var key = JSON.stringify(pageId);
+                    if (!title.download) {
+                        // Finished or removed: look again at what can be requested.
+                        delete state.requestable[key];
+                        state.pageDownload = null;
+                    } else if (state.requestable[key]) {
+                        state.requestable[key] = state.requestable[key].then(function (st) {
+                            return { requestable: st.requestable, download: title.download };
+                        });
+                    }
+                }
+            });
+        });
+    }
+
+    function downloadKey(item) {
+        return item.mediaType + ':' + item.tmdbId + ':' + item.title;
+    }
+
+    // Updates the cards in place; the row is only drawn again when a title joins, leaves or moves.
+    function applyDownloads(row) {
+        var cards = row.querySelectorAll('.jsr-dl-card');
+        var same = cards.length === state.downloads.length && state.downloads.every(function (item, i) {
+            return cards[i].getAttribute('data-key') === downloadKey(item);
+        });
+        if (same) {
+            updateDownloadCards(row);
+        } else {
+            var parent = row.parentNode;
+            var next = row.nextSibling;
+            var scroll = row.querySelector('.jsr-discover-track').scrollLeft;
+            var focused = row.contains(document.activeElement) && document.activeElement.getAttribute('data-key');
+            row.remove();
+            if (state.downloads.length) {
+                var fresh = downloadsRow(state.downloads, state.config || {});
+                parent.insertBefore(fresh, next);
+                fresh.querySelector('.jsr-discover-track').scrollLeft = scroll;
+                fresh.querySelectorAll('.jsr-dl-card').forEach(function (card) {
+                    if (focused && card.getAttribute('data-key') === focused) {
+                        card.focus();
+                    }
+                });
+            }
+        }
+
+        // The same titles in the other rows: their badge is part of the poster.
+        state.downloads.forEach(function (item) {
+            if (!item.imageTag) {
+                return;
+            }
+            document.querySelectorAll('.jsr-card-img[data-item="' + item.itemId + '"]').forEach(function (img) {
+                var src = posterUrl(item.itemId, item.imageTag);
+                if (img.getAttribute('data-src') === src) {
+                    return;
+                }
+                img.setAttribute('data-src', src);
+                // Loaded aside first, so the card doesn't blink.
+                var next = new Image();
+                next.onload = function () { img.src = src; };
+                next.src = src;
+            });
+        });
+    }
+
+    function updateDownloadCards(row) {
+        var cards = row.querySelectorAll('.jsr-dl-card');
+        (state.downloads || []).forEach(function (item, i) {
+            var card = cards[i];
+            if (!card || !item.download || card.getAttribute('data-key') !== downloadKey(item)) {
+                return;
+            }
+            var d = item.download;
+            var status = card.querySelector('.jsr-card-status');
+            var detail = downloadDetail(d);
+            if (status.getAttribute('data-shape') !== statusShape(d)) {
+                status.outerHTML = downloadStatus(d);
+                return;
+            }
+            if (detail) {
+                setText(status.querySelector('.jsr-card-state span'), detail);
+            }
+            if (downloadPercent(d)) {
+                status.querySelector('.jsr-card-bar>span').style.width = (d.progress * 100).toFixed(1) + '%';
+            }
+            var label = downloadCardLabel(item);
+            if (card.title !== label) {
+                card.title = label;
+                card.setAttribute('aria-label', label);
+            }
+        });
+    }
+
+    // Requests being downloaded, stuck ones first. Sits above the Trending rows; kept live by liveTick.
     function ensureDownloadsRow(config) {
         var container = homeSectionsContainer();
         if (!container || container.querySelector('.jsr-downloads') || container.getAttribute('data-jsr-dl-loading')) {
@@ -681,59 +997,67 @@
             if (!target || target.querySelector('.jsr-downloads') || !isHomeRoute() || !items.length) {
                 return;
             }
-            var wrap = document.createElement('div');
-            wrap.className = 'jsr-downloads';
-            var stalled = items.filter(function (i) { return i.download && i.download.stale; }).length;
-            wrap.appendChild(discoverSection({
-                list: 'downloads',
-                title: 'Downloads' + (stalled ? ' · ' + stalled + ' stalled' : ''),
-                link: config.publicUrl ? config.publicUrl + '/requests?filter=processing' : null
-            }, items, config));
-            target.insertBefore(wrap, target.querySelector('.jsr-recommendations, .jsr-discover'));
-            wrap.querySelectorAll('.jsr-dl-card').forEach(function (card) {
-                card.addEventListener('click', function () {
-                    if (card.getAttribute('aria-busy') === 'true') {
-                        return;
-                    }
-                    card.setAttribute('aria-busy', 'true');
-                    api('GET', 'Title/' + card.getAttribute('data-type') + '/' + card.getAttribute('data-tmdb')).then(function (item) {
-                        openDialog(item, null);
-                    }, function (err) {
-                        toast(err.message, true);
-                    }).then(function () {
-                        card.removeAttribute('aria-busy');
-                    });
-                });
-            });
+            target.insertBefore(downloadsRow(items, config), target.querySelector('.jsr-recommendations, .jsr-discover'));
         });
     }
 
-    function downloadCard(item) {
-        var d = item.download || {};
-        var label = item.title + (item.year ? ' (' + item.year + ')' : '') + ': ' + (d.summary || '') +
-            (item.requestedBy ? ' Requested by ' + item.requestedBy + '.' : '');
+    function downloadsRow(items, config) {
+        var wrap = document.createElement('div');
+        wrap.className = 'jsr-downloads';
+        var stalled = items.filter(function (i) { return i.download && i.download.stale; }).length;
+        wrap.appendChild(discoverSection({
+            list: 'downloads',
+            title: stalled ? t('Downloads · {0} not available yet', stalled) : t('Downloads'),
+            link: config.publicUrl ? config.publicUrl + '/requests?filter=processing' : null
+        }, items, config));
+        wrap.querySelectorAll('.jsr-dl-card').forEach(function (card) {
+            card.addEventListener('click', function () {
+                if (card.getAttribute('aria-busy') === 'true') {
+                    return;
+                }
+                card.setAttribute('aria-busy', 'true');
+                api('GET', 'Title/' + card.getAttribute('data-type') + '/' + card.getAttribute('data-tmdb')).then(function (item) {
+                    openDialog(item, null);
+                }, function (err) {
+                    toast(err.message, true);
+                }).then(function () {
+                    card.removeAttribute('aria-busy');
+                });
+            });
+        });
+        return wrap;
+    }
+
+    function downloadCardLabel(item) {
+        return item.title + (item.year ? ' (' + item.year + ')' : '') + ': ' + ((item.download && item.download.summary) || '') +
+            (item.requestedBy ? ' ' + t('Requested by {0}.', item.requestedBy) : '');
+    }
+
+    // What the status overlay is made of; while it's the same, only its text and bar need updating.
+    function statusShape(d) {
+        return [downloadState(d).label, downloadDetail(d) ? 'detail' : '', downloadPercent(d) ? 'bar' : ''].join(',');
+    }
+
+    function downloadStatus(d) {
         var st = downloadState(d);
-        // Queued hasn't started and importing is done: a percentage says nothing there.
-        var showProgress = d.progress != null && (d.stale || (d.state !== 'queued' && d.state !== 'importing'));
-        var percent = showProgress ? Math.floor(d.progress * 100) + '%' : '';
-        // Second line: what the state alone doesn't say.
-        var left = d.state === 'downloading' && !d.stale ? timeLeft(d.estimatedCompletion) : '';
-        var detail = [percent, left].filter(Boolean).join(' · ');
-        if (!detail && d.since && d.state === 'missing') {
-            detail = 'for ' + timeAgo(d.since).replace(/ ago$/, '');
-        }
+        var detail = downloadDetail(d);
+        return '<div class="jsr-card-status jsr-tone-' + st.tone + '" data-shape="' + statusShape(d) + '">' +
+            '<span class="jsr-card-disc">' + icon(st.icon) + '</span>' +
+            '<span class="jsr-card-state"><b>' + escapeHtml(t(st.label)) + '</b>' + (detail ? '<span>' + escapeHtml(detail) + '</span>' : '') + '</span>' +
+            (downloadPercent(d) ? '<span class="jsr-card-bar"><span style="width:' + (d.progress * 100).toFixed(1) + '%"></span></span>' : '') +
+            '</div>';
+    }
+
+    function downloadCard(item) {
+        var label = downloadCardLabel(item);
         return '<button type="button" class="card overflowPortraitCard card-hoverable jsr-dl-card" data-type="' + escapeHtml(item.mediaType) +
-            '" data-tmdb="' + escapeHtml(item.tmdbId) + '" title="' + escapeHtml(label) + '" aria-label="' + escapeHtml(label) + '">' +
+            '" data-tmdb="' + escapeHtml(item.tmdbId) + '" data-key="' + escapeHtml(downloadKey(item)) + '" title="' + escapeHtml(label) + '" aria-label="' + escapeHtml(label) + '">' +
             '<div class="cardBox cardBox-bottompadded">' +
             '<div class="cardScalable">' +
             '<div class="cardPadder cardPadder-overflowPortrait"></div>' +
             '<div class="cardImageContainer coveredImage cardContent">' +
             (item.posterPath ? '<img class="jsr-card-img" loading="lazy" decoding="async" alt="" src="' + POSTER_BASE + escapeHtml(item.posterPath) + '">' : '') +
-            '<div class="jsr-card-status jsr-tone-' + st.tone + '">' +
-            '<span class="jsr-card-disc">' + icon(st.icon) + '</span>' +
-            '<span class="jsr-card-state"><b>' + st.label + '</b>' + (detail ? '<span>' + escapeHtml(detail) + '</span>' : '') + '</span>' +
-            (showProgress ? '<span class="jsr-card-bar"><span style="width:' + (d.progress * 100).toFixed(1) + '%"></span></span>' : '') +
-            '</div>' +
+            downloadStatus(item.download || {}) +
             '</div></div>' +
             '<div class="cardText cardTextCentered cardText-first"><bdi>' + escapeHtml(item.title) + '</bdi></div>' +
             '<div class="cardText cardTextCentered cardText-secondary"><bdi>' + escapeHtml(item.requestedBy || item.year || '') + '</bdi></div>' +
@@ -751,10 +1075,10 @@
             '<h2 class="sectionTitle sectionTitle-cards">' + escapeHtml(row.title) + '</h2>' +
             (!row.noLink && (row.link || config.publicUrl)
                 ? '<a class="jsr-discover-link" target="_blank" rel="noopener" href="' + escapeHtml(row.link || (config.publicUrl + '/discover/' + row.list)) + '">' +
-                  escapeHtml('Open in ' + serverName) + icon('open_in_new') + '</a>'
+                  escapeHtml(t('Open in {0}', serverName)) + icon('open_in_new') + '</a>'
                 : '') +
-            '<button type="button" class="jsr-discover-nav" data-step="-1" aria-label="Scroll left">' + icon('chevron_left') + '</button>' +
-            '<button type="button" class="jsr-discover-nav" data-step="1" aria-label="Scroll right">' + icon('chevron_right') + '</button>' +
+            '<button type="button" class="jsr-discover-nav" data-step="-1" aria-label="' + t('Scroll left') + '">' + icon('chevron_left') + '</button>' +
+            '<button type="button" class="jsr-discover-nav" data-step="1" aria-label="' + t('Scroll right') + '">' + icon('chevron_right') + '</button>' +
             '</div>' +
             '<div class="jsr-discover-track padded-left padded-right">' +
             items.map(function (item) {
@@ -771,22 +1095,27 @@
         return section;
     }
 
-    function discoverCard(item, client, serverId, serverName) {
+    function posterUrl(itemId, tag) {
         var params = { maxHeight: 450, quality: 90 };
-        if (item.imageTag) {
-            params.tag = item.imageTag;
+        if (tag) {
+            params.tag = tag;
         }
-        var img = client.getUrl('Items/' + item.itemId + '/Images/Primary', params);
+        return apiClient().getUrl('Items/' + itemId + '/Images/Primary', params);
+    }
+
+    function discoverCard(item, client, serverId, serverName) {
+        var img = posterUrl(item.itemId, item.imageTag);
         var href = '#/details?id=' + encodeURIComponent(item.itemId) + (serverId ? '&serverId=' + encodeURIComponent(serverId) : '');
-        var label = item.title + (item.year ? ' (' + item.year + ')' : '') + (item.inLibrary ? ', in your library' : ', from ' + serverName) +
+        var name = item.title + (item.year ? ' (' + item.year + ')' : '');
+        var label = (item.inLibrary ? t('{0}, in your library', name) : t('{0}, from {1}', name, serverName)) +
             (item.reason ? '. ' + item.reason : '');
         return '<a class="card overflowPortraitCard card-hoverable" href="' + escapeHtml(href) + '" title="' + escapeHtml(label) + '" aria-label="' + escapeHtml(label) + '">' +
             '<div class="cardBox cardBox-bottompadded">' +
             '<div class="cardScalable">' +
             '<div class="cardPadder cardPadder-overflowPortrait"></div>' +
             '<div class="cardImageContainer coveredImage cardContent">' +
-            '<img class="jsr-card-img" loading="lazy" decoding="async" alt="" src="' + escapeHtml(img) + '">' +
-            (item.inLibrary ? '<span class="jsr-card-flag" title="In your library">' + icon('check') + '</span>' : '') +
+            '<img class="jsr-card-img" loading="lazy" decoding="async" alt="" data-item="' + escapeHtml(item.itemId) + '" data-src="' + escapeHtml(img) + '" src="' + escapeHtml(img) + '">' +
+            (item.inLibrary ? '<span class="jsr-card-flag" title="' + t('In your library') + '">' + icon('check') + '</span>' : '') +
             '</div></div>' +
             '<div class="cardText cardTextCentered cardText-first"><bdi>' + escapeHtml(item.title) + '</bdi></div>' +
             '<div class="cardText cardTextCentered cardText-secondary"><bdi>' + escapeHtml(item.reason || item.year || '') + '</bdi></div>' +
@@ -802,56 +1131,80 @@
     function pill(status, download) {
         if (download) {
             var st = downloadState(download);
-            return '<span class="jsr-pill jsr-pill-' + st.tone + '">' + st.label + '</span>';
+            return '<span class="jsr-pill jsr-pill-' + st.tone + '">' + escapeHtml(t(st.label)) + '</span>';
         }
-        return STATUS_LABEL[status] ? '<span class="jsr-pill jsr-pill-' + status + '">' + STATUS_LABEL[status] + '</span>' : '';
+        return STATUS_LABEL[status] ? '<span class="jsr-pill jsr-pill-' + status + '">' + escapeHtml(t(STATUS_LABEL[status])) + '</span>' : '';
     }
 
-    function timeAgo(value) {
-        var t = value ? Date.parse(value) : NaN;
-        if (isNaN(t)) {
+    // Time since a date: "45 min", "5 h", "3 days".
+    function elapsed(value) {
+        var since = value ? Date.parse(value) : NaN;
+        if (isNaN(since)) {
             return '';
         }
-        var minutes = Math.max(1, Math.round((Date.now() - t) / 60000));
+        var minutes = Math.max(1, Math.round((Date.now() - since) / 60000));
         if (minutes < 60) {
-            return minutes + ' min ago';
+            return t('{0} min', minutes);
         }
         var hours = Math.round(minutes / 60);
-        return hours < 48 ? hours + ' h ago' : Math.round(hours / 24) + ' days ago';
-    }
-
-    function timeLeft(value) {
-        var t = value ? Date.parse(value) : NaN;
-        var minutes = Math.round((t - Date.now()) / 60000);
-        if (isNaN(minutes) || minutes < 1) {
-            return '';
-        }
-        var hours = Math.round(minutes / 60);
-        return (minutes < 60 ? minutes + ' min' : hours < 48 ? hours + ' h' : Math.round(hours / 24) + ' days') + ' left';
+        return hours < 48 ? t('{0} h', hours) : t('{0} days', Math.round(hours / 24));
     }
 
     // Download progress and, for allowed users, the Remove button. Calls onRemoved() once it's gone.
     function downloadPanel(item, config, onRemoved, onError) {
         var d = item.download;
         var panel = document.createElement('div');
-        panel.className = 'jsr-dl' + (d.stale ? ' jsr-stale' : '');
-        var st = downloadState(d);
-        var heading = d.stale ? 'Download stalled' : d.state === 'missing' ? 'Searching for a release' : st.label;
-        var ago = timeAgo(d.since);
         var removable = item.status !== STATUS.PARTIAL;
         panel.innerHTML =
-            '<div class="jsr-dl-head">' + icon(st.icon) + '<span>' + escapeHtml(heading) + '</span>' +
-            (ago ? '<span class="jsr-dl-age">Requested ' + escapeHtml(ago) + '</span>' : '') + '</div>' +
-            (d.progress != null ? '<div class="jsr-dl-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' +
-                Math.floor(d.progress * 100) + '"><span style="width:' + (d.progress * 100).toFixed(1) + '%"></span></div>' : '') +
-            '<div class="jsr-dl-text">' + escapeHtml(d.summary) + '</div>' +
+            '<div class="jsr-dl-head"><span class="jsr-dl-icon"></span><span class="jsr-dl-title"></span><span class="jsr-dl-age"></span></div>' +
+            '<div class="jsr-dl-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><span></span></div>' +
+            '<div class="jsr-dl-text"></div>' +
             (config.canRemove
                 ? '<div class="jsr-dl-actions"><button type="button" class="jsr-btn ' + (d.stale ? 'jsr-btn-danger' : '') + ' jsr-remove">' +
-                  (removable ? 'Remove download' : 'Cancel requests') + '</button>' +
-                  '<span class="jsr-row-sub">' + (removable
-                    ? 'Removes it from ' + (item.mediaType === 'tv' ? 'Sonarr' : 'Radarr') + ' and ' + escapeHtml(config.serverName || 'Jellyseerr') + ', so it can be requested again.'
-                    : 'Cancels the open season requests. Seasons already available are kept.') + '</span></div>'
+                  escapeHtml(t(removable ? 'Remove download' : 'Cancel requests')) + '</button>' +
+                  '<span class="jsr-row-sub">' + escapeHtml(removable
+                    ? t('Removes it from {0} and {1}, so it can be requested again.', item.mediaType === 'tv' ? 'Sonarr' : 'Radarr', config.serverName || 'Jellyseerr')
+                    : t('Cancels the open season requests. Seasons already available are kept.')) + '</span></div>'
                 : '');
+
+        function render() {
+            var st = downloadState(d);
+            var ago = elapsed(d.since);
+            var iconHtml = icon(st.icon);
+            var iconHost = panel.querySelector('.jsr-dl-icon');
+            panel.className = 'jsr-dl' + (d.stale ? ' jsr-stale' : '');
+            if (iconHost.getAttribute('data-icon') !== st.icon) {
+                iconHost.setAttribute('data-icon', st.icon);
+                iconHost.innerHTML = iconHtml;
+            }
+            setText(panel.querySelector('.jsr-dl-title'), t(!d.stale && d.state === 'missing' ? 'Searching for a release' : st.label));
+            setText(panel.querySelector('.jsr-dl-age'), ago ? t('Requested {0} ago', ago) : '');
+            var bar = panel.querySelector('.jsr-dl-bar');
+            bar.hidden = d.progress == null;
+            if (d.progress != null) {
+                bar.setAttribute('aria-valuenow', Math.floor(d.progress * 100));
+                bar.firstChild.style.width = (d.progress * 100).toFixed(1) + '%';
+            }
+            var left = timeLeft(d);
+            var size = d.size > 0 ? t('{0} of {1}', formatSize(d.size - d.sizeLeft), formatSize(d.size)) : '';
+            setText(panel.querySelector('.jsr-dl-text'), d.state === 'downloading' && !d.stale
+                ? [downloadPercent(d), size, left && t('{0} left', left)].filter(Boolean).join(' · ') || d.summary
+                : d.summary);
+        }
+
+        // With a title: shows its new progress. Without: counts the time left down.
+        panel.update = function (title) {
+            if (title && !title.download) {
+                panel.outerHTML = title.status === STATUS.AVAILABLE
+                    ? notice('check_circle', t('Download finished. It\'s now in the library.'))
+                    : notice('info', t('This download is no longer in progress.'));
+                return false;
+            }
+            d = title ? title.download : d;
+            render();
+            return true;
+        };
+        render();
 
         var btn = panel.querySelector('.jsr-remove');
         if (btn) {
@@ -862,7 +1215,7 @@
                 if (!armed) {
                     // Two-step: the first click only arms the button.
                     armed = true;
-                    btn.textContent = 'Click again to confirm';
+                    btn.textContent = t('Click again to confirm');
                     btn.classList.add('jsr-btn-danger');
                     disarm = setTimeout(function () {
                         armed = false;
@@ -873,13 +1226,13 @@
                 }
                 clearTimeout(disarm);
                 btn.disabled = true;
-                btn.textContent = 'Removing…';
+                btn.textContent = t('Removing…');
                 api('POST', 'Remove', { mediaType: item.mediaType, tmdbId: item.id }).then(function (res) {
                     state.downloads = null;
                     state.discover = null;
                     state.recommendations = null;
                     state.requestable = {};
-                    onRemoved(res && res.message ? res.message : 'Removed.');
+                    onRemoved(res && res.message ? res.message : t('Removed.'));
                 }, function (err) {
                     armed = false;
                     btn.disabled = false;
@@ -907,9 +1260,9 @@
     // Standard / 4K switch. Calls onChange('hd' | '4k').
     function qualitySwitch(initial, onChange) {
         var wrap = document.createElement('div');
-        wrap.innerHTML = '<div class="jsr-field-label" id="jsr-quality-label">Quality</div>' +
+        wrap.innerHTML = '<div class="jsr-field-label" id="jsr-quality-label">' + t('Quality') + '</div>' +
             '<div class="jsr-segment" role="radiogroup" aria-labelledby="jsr-quality-label">' +
-            '<button type="button" role="radio" data-q="hd">Standard</button>' +
+            '<button type="button" role="radio" data-q="hd">' + t('Standard') + '</button>' +
             '<button type="button" role="radio" data-q="4k">4K</button>' +
             '</div>';
         var buttons = wrap.querySelectorAll('[data-q]');
@@ -937,12 +1290,12 @@
         var publicUrl = config.publicUrl ? config.publicUrl + '/' + item.mediaType + '/' + item.id : null;
 
         var meta = [
-            item.mediaType === 'tv' ? 'TV series' : 'Movie',
+            t(item.mediaType === 'tv' ? 'TV series' : 'Movie'),
             item.year,
             item.mediaType === 'movie' ? formatRuntime(item.runtimeMinutes) : null
         ].filter(Boolean).map(function (m) { return '<span>' + escapeHtml(m) + '</span>'; });
         if (item.rating) {
-            meta.push('<span>' + icon('star') + Number(item.rating).toFixed(1) + '</span>');
+            meta.push('<span>' + icon('star') + formatNumber(Number(item.rating), 1) + '</span>');
         }
 
         var overlay = document.createElement('div');
@@ -950,7 +1303,7 @@
         overlay.innerHTML =
             '<div class="jsr-dialog' + (item.backdropPath ? ' jsr-has-hero' : '') + '" role="dialog" aria-modal="true" aria-labelledby="jsr-dialog-title">' +
             (item.backdropPath ? '<div class="jsr-hero" aria-hidden="true"></div>' : '') +
-            '<button type="button" class="jsr-close" aria-label="Close">' + icon('close') + '</button>' +
+            '<button type="button" class="jsr-close" aria-label="' + t('Close') + '">' + icon('close') + '</button>' +
             '<div class="jsr-head">' +
             (item.posterPath ? '<img class="jsr-poster" alt="" src="' + POSTER_BASE + escapeHtml(item.posterPath) + '">' : '') +
             '<div class="jsr-head-text">' +
@@ -960,13 +1313,13 @@
             '</div></div>' +
             '<div class="jsr-scroll">' +
             (item.overview
-                ? '<p class="jsr-overview">' + escapeHtml(item.overview) + '</p><button type="button" class="jsr-text-btn jsr-more" hidden>Read more</button>'
+                ? '<p class="jsr-overview">' + escapeHtml(item.overview) + '</p><button type="button" class="jsr-text-btn jsr-more" hidden>' + t('Read more') + '</button>'
                 : '') +
             '<div class="jsr-body"></div>' +
             '<div class="jsr-error" role="alert" hidden>' + icon('error_outline') + '<span class="jsr-error-text"></span></div>' +
             '</div>' +
             '<div class="jsr-footer">' +
-            (publicUrl ? '<a class="jsr-link" target="_blank" rel="noopener" href="' + escapeHtml(publicUrl) + '">' + escapeHtml('Open in ' + (config.serverName || 'Jellyseerr')) + icon('open_in_new') + '</a>' : '') +
+            (publicUrl ? '<a class="jsr-link" target="_blank" rel="noopener" href="' + escapeHtml(publicUrl) + '">' + escapeHtml(t('Open in {0}', config.serverName || 'Jellyseerr')) + icon('open_in_new') + '</a>' : '') +
             '<button type="button" class="jsr-btn jsr-btn-primary jsr-primary" hidden></button>' +
             '</div></div>';
 
@@ -977,6 +1330,9 @@
         var primary = overlay.querySelector('.jsr-primary');
         var closeBtn = overlay.querySelector('.jsr-close');
         var onPrimary = null;
+        var live = null;
+        // False while the 4K side is shown: live progress is for the standard one.
+        var showsStandard = function () { return true; };
 
         if (item.backdropPath) {
             overlay.querySelector('.jsr-hero').style.backgroundImage = 'url("' + BACKDROP_BASE + item.backdropPath.replace(/["\\]/g, '') + '")';
@@ -989,6 +1345,9 @@
         }
 
         function close() {
+            if (state.dialog === live) {
+                state.dialog = null;
+            }
             document.removeEventListener('keydown', onKey, true);
             window.removeEventListener('hashchange', close);
             document.documentElement.style.overflow = previousOverflow;
@@ -1065,16 +1424,33 @@
         }
 
         if (item.download) {
-            body.appendChild(downloadPanel(item, config, function (message) {
+            var panel = downloadPanel(item, config, function (message) {
                 toast(item.title + ': ' + message);
                 close();
                 setTimeout(function () { window.location.reload(); }, 900);
-            }, showError));
+            }, showError);
+            body.appendChild(panel);
+            live = {
+                mediaType: item.mediaType,
+                tmdbId: item.id,
+                update: function (title) {
+                    if (!document.contains(panel) || !panel.update(title)) {
+                        state.dialog = null;
+                    } else if (title) {
+                        // Keeps the status and buttons below in step.
+                        item.download = title.download;
+                        if (statusSlot.firstChild && statusSlot.firstChild.classList.contains('jsr-pill') && showsStandard()) {
+                            statusSlot.innerHTML = pill(item.status, item.download);
+                        }
+                    }
+                }
+            };
+            state.dialog = live;
         }
 
         if (!config.canRequest) {
             statusSlot.innerHTML = pill(item.status, item.download);
-            body.innerHTML = notice('link_off', config.reason || 'Your account can\'t request from Jellyseerr. Ask your server admin.');
+            body.innerHTML = notice('link_off', config.reason || t('Your account can\'t request from Jellyseerr. Ask your server admin.'));
             focusInitial();
             return;
         }
@@ -1096,10 +1472,10 @@
             var controls = dialog.querySelectorAll('button, input');
             controls.forEach(function (c) { c.disabled = true; });
             closeBtn.disabled = false;
-            primary.textContent = 'Requesting…';
+            primary.textContent = t('Requesting…');
             showError('');
             api('POST', 'Request', payload).then(function (res) {
-                toast(item.title + ': ' + (res && res.message ? res.message : 'Request submitted.'));
+                toast(item.title + ': ' + (res && res.message ? res.message : t('Request submitted.')));
                 close();
                 refreshPage();
             }, function (err) {
@@ -1112,11 +1488,12 @@
         if (item.mediaType === 'movie') {
             var movieQuality = !canRequestStatus(item.status) && config.enable4K && canRequestStatus(item.status4K) ? '4k' : 'hd';
 
+            showsStandard = function () { return movieQuality !== '4k'; };
             var updateMovie = function () {
                 var st = movieQuality === '4k' ? item.status4K : item.status;
                 var ok = canRequestStatus(st);
                 statusSlot.innerHTML = pill(st, movieQuality === '4k' ? null : item.download);
-                setPrimary(ok ? (movieQuality === '4k' ? 'Request in 4K' : 'Request') : ((movieQuality !== '4k' && item.download && downloadState(item.download).label) || DONE_LABEL[st] || 'Request'), ok);
+                setPrimary(t(ok ? (movieQuality === '4k' ? 'Request in 4K' : 'Request') : ((movieQuality !== '4k' && item.download && downloadState(item.download).label) || DONE_LABEL[st] || 'Request')), ok);
             };
 
             onPrimary = function () {
@@ -1141,7 +1518,7 @@
         var listHost = document.createElement('div');
         body.appendChild(switchHost);
         body.appendChild(listHost);
-        listHost.innerHTML = '<div class="jsr-list" aria-busy="true" aria-label="Loading seasons">' +
+        listHost.innerHTML = '<div class="jsr-list" aria-busy="true" aria-label="' + t('Loading seasons') + '">' +
             '<div class="jsr-skel"></div><div class="jsr-skel"></div><div class="jsr-skel"></div></div>';
         closeBtn.focus();
 
@@ -1152,6 +1529,8 @@
             var seasons = (tv && tv.seasons) || [];
             var quality = 'hd';
             var selected = {};
+
+            showsStandard = function () { return quality !== '4k'; };
 
             function seasonStatus(s) {
                 return quality === '4k' ? s.status4K : s.status;
@@ -1180,32 +1559,32 @@
                     setPrimary(null, false);
                     return;
                 }
-                var label = n === 0
-                    ? 'Select a season'
-                    : 'Request ' + (n === open.length && n > 1 ? 'all ' + n + ' seasons' : n + ' season' + (n > 1 ? 's' : ''));
-                setPrimary(label + (n && quality === '4k' ? ' in 4K' : ''), n > 0);
+                var label = n === 0 ? 'Select a season'
+                    : n === 1 ? 'Request 1 season'
+                    : n === open.length ? 'Request all {0} seasons' : 'Request {0} seasons';
+                setPrimary(t(label + (n && quality === '4k' ? ' in 4K' : ''), n), n > 0);
             }
 
             function render() {
                 var open = requestable();
                 if (!seasons.length) {
-                    listHost.innerHTML = notice('info', 'Jellyseerr has no seasons for this show yet.');
+                    listHost.innerHTML = notice('info', t('Jellyseerr has no seasons for this show yet.'));
                     updatePrimary();
                     return;
                 }
 
                 var allOn = open.length > 0 && selectedNumbers().length === open.length;
                 listHost.innerHTML =
-                    (open.length ? '' : notice('check_circle', 'Every season is already requested or available' + (quality === '4k' ? ' in 4K.' : '.'))) +
+                    (open.length ? '' : notice('check_circle', t('Every season is already requested or available' + (quality === '4k' ? ' in 4K.' : '.')))) +
                     '<div class="jsr-list-head" style="margin-top:' + (open.length ? '0' : '1em') + '">' +
-                    '<span class="jsr-field-label" style="margin:0">Seasons</span>' +
-                    (open.length > 1 ? '<button type="button" class="jsr-text-btn jsr-toggle-all">' + (allOn ? 'Clear' : 'Select all') + '</button>' : '') +
+                    '<span class="jsr-field-label" style="margin:0">' + t('Seasons') + '</span>' +
+                    (open.length > 1 ? '<button type="button" class="jsr-text-btn jsr-toggle-all">' + t(allOn ? 'Clear' : 'Select all') + '</button>' : '') +
                     '</div>' +
                     '<div class="jsr-list">' +
                     seasons.map(function (s) {
                         var st = seasonStatus(s);
-                        var name = '<span class="jsr-row-name">' + escapeHtml(s.name || ('Season ' + s.seasonNumber)) + '</span>';
-                        var eps = '<span class="jsr-row-sub">' + (s.episodeCount ? s.episodeCount + ' episode' + (s.episodeCount > 1 ? 's' : '') : '') + '</span>';
+                        var name = '<span class="jsr-row-name">' + escapeHtml(!s.name || s.name === 'Season ' + s.seasonNumber ? t('Season {0}', s.seasonNumber) : s.name) + '</span>';
+                        var eps = '<span class="jsr-row-sub">' + (s.episodeCount ? t(s.episodeCount > 1 ? '{0} episodes' : '1 episode', s.episodeCount) : '') + '</span>';
                         if (!canRequestStatus(st)) {
                             return '<div class="jsr-row jsr-row-locked">' + icon(st === STATUS.AVAILABLE ? 'check_circle' : 'schedule') + name + eps + pill(st) + '</div>';
                         }
@@ -1229,7 +1608,7 @@
                         selected[box.value] = box.checked;
                         box.parentNode.classList.toggle('jsr-row-on', box.checked);
                         if (toggleAll) {
-                            toggleAll.textContent = selectedNumbers().length === requestable().length ? 'Clear' : 'Select all';
+                            toggleAll.textContent = t(selectedNumbers().length === requestable().length ? 'Clear' : 'Select all');
                         }
                         updatePrimary();
                     });
@@ -1259,7 +1638,7 @@
             focusInitial();
         }, function (err) {
             listHost.innerHTML = '';
-            showError('Could not load seasons: ' + err.message);
+            showError(t('Could not load seasons: {0}', err.message));
         });
     }
 

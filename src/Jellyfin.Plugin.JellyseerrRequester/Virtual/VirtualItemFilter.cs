@@ -8,6 +8,7 @@ using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.JellyseerrRequester.Api;
 using Jellyfin.Plugin.JellyseerrRequester.Configuration;
 using Jellyfin.Plugin.JellyseerrRequester.Jellyseerr;
+using Jellyfin.Plugin.JellyseerrRequester.Localization;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Querying;
@@ -24,6 +25,7 @@ namespace Jellyfin.Plugin.JellyseerrRequester.Virtual;
 /// Hooks Jellyfin's own API so Jellyseerr titles behave like (virtual) library items in every client:
 /// <list type="bullet">
 /// <item>search results (<c>/Items?searchTerm=</c>, <c>/Search/Hints</c>) get Jellyseerr movies and shows appended;</item>
+/// <item>"More Like This" of a movie or show gets related Jellyseerr titles mixed in;</item>
 /// <item>requests for a virtual item id (details, images, seasons, user data…) are answered by the plugin;</item>
 /// <item>marking a virtual item as favorite creates the Jellyseerr request.</item>
 /// </list>
@@ -31,6 +33,8 @@ namespace Jellyfin.Plugin.JellyseerrRequester.Virtual;
 public class VirtualItemFilter : IAsyncActionFilter
 {
     private static readonly TimeSpan SearchWait = TimeSpan.FromSeconds(6);
+
+    private static readonly TimeSpan SimilarWait = TimeSpan.FromSeconds(10);
 
     // Extra wait for the age ratings of a child account's results.
     private static readonly TimeSpan ChildRatingWait = TimeSpan.FromSeconds(4);
@@ -87,7 +91,16 @@ public class VirtualItemFilter : IAsyncActionFilter
                 }
             }
 
-            // 3. Search: append Jellyseerr titles to the results.
+            // 3. "More Like This" on a movie or show: add Jellyseerr titles.
+            if (Config.InjectIntoSimilar && action.ActionName == "GetSimilarItems"
+                && context.ActionArguments.TryGetValue("itemId", out var itemArg) && itemArg is Guid itemId
+                && _service.FromLibrary(itemId) is { } similarTo)
+            {
+                await InjectIntoSimilarAsync(context, next, similarTo).ConfigureAwait(false);
+                return;
+            }
+
+            // 4. Search: append Jellyseerr titles to the results.
             if (Config.InjectIntoSearch && SearchTerm(context) is { } term)
             {
                 if (IsItemsQuery(action))
@@ -248,6 +261,59 @@ public class VirtualItemFilter : IAsyncActionFilter
         return (types.Contains(BaseItemKind.Movie), types.Contains(BaseItemKind.Series));
     }
 
+    // ------------------------------------------------------------------ more like this
+
+    private async Task InjectIntoSimilarAsync(ActionExecutingContext context, ActionExecutionDelegate next, VirtualId id)
+    {
+        var limit = SimilarLimit(context);
+        var similar = GetSimilarAsync(context, id, limit);
+        var executed = await next().ConfigureAwait(false);
+        if (executed.Result is not ObjectResult { Value: QueryResult<BaseItemDto> result } objectResult)
+        {
+            return;
+        }
+
+        // In turn, starting with the library, within the number of titles the app asked for.
+        var library = new Queue<BaseItemDto>(result.Items);
+        var missing = new Queue<BaseItemDto>(await similar.ConfigureAwait(false));
+        if (missing.Count == 0)
+        {
+            return;
+        }
+
+        var items = new List<BaseItemDto>();
+        while (items.Count < limit && library.Count + missing.Count > 0)
+        {
+            var useLibrary = missing.Count == 0 || (library.Count > 0 && items.Count % 2 == 0);
+            items.Add((useLibrary ? library : missing).Dequeue());
+        }
+
+        objectResult.Value = new QueryResult<BaseItemDto>(result.StartIndex, items.Count, items);
+    }
+
+    private static int SimilarLimit(ActionExecutingContext context) =>
+        context.ActionArguments.TryGetValue("limit", out var value) && value is int limit && limit > 0 ? Math.Min(limit, 50) : 12;
+
+    // Never fails, and never holds up the library's own titles for long.
+    private async Task<List<BaseItemDto>> GetSimilarAsync(ActionExecutingContext context, VirtualId id, int max)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(context.HttpContext.RequestAborted);
+        cts.CancelAfter(SimilarWait);
+        try
+        {
+            return await _service.SimilarAsync(context.HttpContext.User, id, max, cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return new List<BaseItemDto>();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Jellyseerr Requester: could not add titles to More Like This");
+            return new List<BaseItemDto>();
+        }
+    }
+
     // ------------------------------------------------------------------ virtual items
 
     private static VirtualId? FindVirtualArgument(ActionExecutingContext context)
@@ -325,6 +391,12 @@ public class VirtualItemFilter : IAsyncActionFilter
                 return new OkObjectResult(new QueryResult<BaseItemDto>());
         }
 
+        if (action.ActionName == "GetSimilarItems" && Config.InjectIntoSimilar)
+        {
+            var similar = await GetSimilarAsync(context, id, SimilarLimit(context)).ConfigureAwait(false);
+            return new OkObjectResult(new QueryResult<BaseItemDto>(0, similar.Count, similar));
+        }
+
         return EmptyResultFor(action);
     }
 
@@ -373,7 +445,7 @@ public class VirtualItemFilter : IAsyncActionFilter
         if (id.Kind == VirtualKind.Season)
         {
             var season = title.Tv?.Seasons.FirstOrDefault(s => s.SeasonNumber == id.Season)
-                ?? throw new JellyseerrException(StatusCodes.Status404NotFound, "Season not found.");
+                ?? throw new JellyseerrException(StatusCodes.Status404NotFound, Localizer.T("Season not found."));
             return _service.ToSeasonDto(title.Item, season, title.Tv, reason);
         }
 
@@ -470,6 +542,7 @@ public class VirtualItemFilter : IAsyncActionFilter
                 season?.PosterPath ?? title.Item.PosterPath,
                 season?.Name ?? title.Item.Title,
                 Config.BadgePosters ? badge : null,
+                Localizer.LanguageOfTag(context.ActionArguments.TryGetValue("tag", out var tag) ? tag as string : null),
                 width,
                 ct).ConfigureAwait(false);
         }

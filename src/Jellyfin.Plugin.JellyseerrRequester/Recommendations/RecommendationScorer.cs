@@ -35,6 +35,7 @@ public static class RecommendationScorer
     private const double MinRecency = 0.25;
     private const double LikedBonus = 1.0;
     private const double SimilarFactor = 0.4;
+    private const double RecommendedBonus = 1.3;
 
     // Each title already picked because of the same seed lowers the next one, so one title can't fill the row.
     private const double SameSeedPenalty = 0.85;
@@ -76,17 +77,7 @@ public static class RecommendationScorer
     /// <returns>Titles with the seed that counted most for each, best first.</returns>
     public static List<(SearchItemDto Item, Seed Because)> Rank(IReadOnlyList<(Seed Seed, Related Related)> seeds, Func<VirtualId, bool> exclude, int max)
     {
-        var taste = new Dictionary<int, double>();
-        foreach (var (seed, related) in seeds)
-        {
-            var genres = Normalize(related.GenreIds);
-            foreach (var genre in genres)
-            {
-                taste[genre] = taste.GetValueOrDefault(genre) + (seed.Weight / Math.Sqrt(genres.Count));
-            }
-        }
-
-        var strongest = taste.Count > 0 ? taste.Values.Max() : 0;
+        var taste = Taste(seeds);
 
         var candidates = new Dictionary<VirtualId, Candidate>();
         foreach (var (seed, related) in seeds)
@@ -125,7 +116,7 @@ public static class RecommendationScorer
         var seedIds = seeds.Select(s => s.Seed.Id).ToHashSet();
         var pool = candidates
             .Where(c => !seedIds.Contains(c.Key) && !exclude(c.Key))
-            .Select(c => (c.Value.Item, Because: c.Value.Because!, Score: c.Value.Points * (0.5 + Affinity(c.Value.Item)) * Quality(c.Value.Item)))
+            .Select(c => (c.Value.Item, Because: c.Value.Because!, Score: c.Value.Points * (0.5 + Affinity(c.Value.Item, taste)) * Quality(c.Value.Item)))
             .OrderByDescending(c => c.Score)
             .ThenBy(c => c.Item.Id)
             .ToList();
@@ -141,13 +132,62 @@ public static class RecommendationScorer
         }
 
         return picked;
+    }
 
-        // 0 to 1: how well the title's genres match what the user watches and likes.
-        double Affinity(SearchItemDto item)
+    /// <summary>
+    /// The genres the user watches and likes most.
+    /// </summary>
+    /// <param name="seeds">Seeds and their related titles.</param>
+    /// <returns>Strength per TMDB genre id, 1 for the strongest.</returns>
+    public static Dictionary<int, double> Taste(IReadOnlyList<(Seed Seed, Related Related)> seeds)
+    {
+        var taste = new Dictionary<int, double>();
+        foreach (var (seed, related) in seeds)
         {
-            var genres = Normalize(item.GenreIds);
-            return genres.Count == 0 || strongest <= 0 ? 0.5 : genres.Average(g => taste.GetValueOrDefault(g) / strongest);
+            var genres = Normalize(related.GenreIds);
+            foreach (var genre in genres)
+            {
+                taste[genre] = taste.GetValueOrDefault(genre) + (seed.Weight / Math.Sqrt(genres.Count));
+            }
         }
+
+        var strongest = taste.Count > 0 ? taste.Values.Max() : 1;
+        return taste.ToDictionary(t => t.Key, t => t.Value / strongest);
+    }
+
+    /// <summary>
+    /// Ranks what's related to one title for a user: closest first, moved up when it matches their taste,
+    /// more so when it's also among their own recommendations.
+    /// </summary>
+    /// <param name="related">What's related to the title.</param>
+    /// <param name="taste">The user's taste (see <see cref="Taste"/>).</param>
+    /// <param name="isRecommended">Whether a title is one of the user's recommendations.</param>
+    /// <param name="exclude">Titles to leave out.</param>
+    /// <returns>Titles, best first.</returns>
+    public static List<SearchItemDto> RankSimilar(Related related, IReadOnlyDictionary<int, double> taste, Func<VirtualId, bool> isRecommended, Func<VirtualId, bool> exclude)
+    {
+        return Score(related.Recommended, 1).Concat(Score(related.Similar, SimilarFactor))
+            .Where(c => c.Id.TmdbId > 0 && !exclude(c.Id))
+            .GroupBy(c => c.Id)
+            .Select(g => g.MaxBy(c => c.Score))
+            .OrderByDescending(c => c.Score)
+            .ThenBy(c => c.Id.TmdbId)
+            .Select(c => c.Item)
+            .ToList();
+
+        IEnumerable<(VirtualId Id, SearchItemDto Item, double Score)> Score(IReadOnlyList<SearchItemDto> items, double factor)
+            => items.Select((item, rank) =>
+            {
+                var id = RequesterService.ToVirtualId(item);
+                return (id, item, factor / (1 + (0.1 * rank)) * (0.5 + Affinity(item, taste)) * Quality(item) * (isRecommended(id) ? RecommendedBonus : 1));
+            });
+    }
+
+    // 0 to 1: how well the title's genres match what the user watches and likes.
+    private static double Affinity(SearchItemDto item, IReadOnlyDictionary<int, double> taste)
+    {
+        var genres = Normalize(item.GenreIds);
+        return genres.Count == 0 || taste.Count == 0 ? 0.5 : genres.Average(g => taste.GetValueOrDefault(g));
     }
 
     /// <summary>

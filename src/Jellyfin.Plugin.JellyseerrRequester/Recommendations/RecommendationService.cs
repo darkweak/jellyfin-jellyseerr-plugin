@@ -113,14 +113,17 @@ public sealed class RecommendationService : IHostedService, IDisposable
     public async Task<(DateTime CalculatedAt, IReadOnlyList<RecommendedTitle> Titles)> GetAsync(Guid userId, TimeSpan budget, CancellationToken cancellationToken)
     {
         DateTime calculatedAt;
+        bool outdated;
         bool retry;
         lock (_lock)
         {
-            calculatedAt = Load(userId).CalculatedAt;
+            var record = Load(userId);
+            calculatedAt = record.CalculatedAt;
+            outdated = IsOutdated(record);
             retry = !_lastAttempt.TryGetValue(userId, out var last) || DateTime.UtcNow - last > RetryAfter;
         }
 
-        if (DateTime.UtcNow - calculatedAt > MaxAge)
+        if (outdated)
         {
             var calculation = retry ? RecalculateAsync(userId) : Running(userId);
             if (calculatedAt == default)
@@ -135,6 +138,39 @@ public sealed class RecommendationService : IHostedService, IDisposable
             return (record.CalculatedAt, record.Titles);
         }
     }
+
+    /// <summary>
+    /// Gets what's related to one title, ranked for a user from what they watched and liked.
+    /// </summary>
+    /// <param name="userId">Jellyfin user id.</param>
+    /// <param name="id">Movie or series.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>Titles the user hasn't seen, best first.</returns>
+    public async Task<List<SearchItemDto>> SimilarAsync(Guid userId, VirtualId id, CancellationToken cancellationToken)
+    {
+        // In the background: the user's taste only refines the order.
+        _ = GetAsync(userId, TimeSpan.Zero, CancellationToken.None);
+        if (await GetRelatedAsync(id, cancellationToken).ConfigureAwait(false) is not { } related)
+        {
+            return new List<SearchItemDto>();
+        }
+
+        HashSet<string> seen;
+        HashSet<string> recommended;
+        IReadOnlyDictionary<int, double> taste;
+        lock (_lock)
+        {
+            var record = Load(userId);
+            seen = record.Seen.ToHashSet();
+            recommended = record.Titles.Select(t => Key(RequesterService.ToVirtualId(t.MediaType, t.TmdbId))).ToHashSet();
+            taste = record.Taste ?? new Dictionary<int, double>();
+        }
+
+        return RecommendationScorer.RankSimilar(related, taste, i => recommended.Contains(Key(i)), i => i == id || seen.Contains(Key(i)));
+    }
+
+    // Records from before the taste was stored are calculated again.
+    private static bool IsOutdated(UserRecommendations record) => record.Taste is null || DateTime.UtcNow - record.CalculatedAt > MaxAge;
 
     /// <summary>
     /// Whether the user has already seen, liked or disliked a library item: no need to recommend it.
@@ -167,7 +203,7 @@ public sealed class RecommendationService : IHostedService, IDisposable
     private void OnUserDataSaved(object? sender, UserDataSaveEventArgs e)
     {
         var config = Config;
-        if (!config.ShowRecommendationsRow || !JellyseerrClient.IsConfigured || config.IsDisabledFor(e.UserId)
+        if (!(config.ShowRecommendationsRow || config.InjectIntoSimilar) || !JellyseerrClient.IsConfigured || config.IsDisabledFor(e.UserId)
             || e.Item is not (Movie or Episode or Series))
         {
             return;
@@ -416,6 +452,7 @@ public sealed class RecommendationService : IHostedService, IDisposable
                 // Titles seen while this was running still count towards the next one.
                 SeenSinceCalculation = Math.Max(0, old.SeenSinceCalculation - seenBefore),
                 Seen = old.Seen.Concat(seeds.Select(s => Key(s.Id))).ToHashSet(),
+                Taste = RecommendationScorer.Taste(usable),
                 Titles = ranked.Select(r => new RecommendedTitle
                 {
                     MediaType = r.Item.MediaType,
@@ -635,6 +672,9 @@ public sealed class RecommendationService : IHostedService, IDisposable
 
         /// <summary>Gets or sets what the user has seen ("movie:603"), so it isn't recommended after it left the library.</summary>
         public HashSet<string> Seen { get; set; } = new();
+
+        /// <summary>Gets or sets the genres the user watches and likes most, 1 for the strongest.</summary>
+        public Dictionary<int, double>? Taste { get; set; }
 
         /// <summary>Gets or sets the recommended titles, best first.</summary>
         public List<RecommendedTitle> Titles { get; set; } = new();

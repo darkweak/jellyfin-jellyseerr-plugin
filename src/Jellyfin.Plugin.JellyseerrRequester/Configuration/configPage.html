@@ -105,7 +105,7 @@
                         <div class="checkboxContainer">
                             <label>
                                 <input is="emby-checkbox" type="checkbox" id="BadgePosters" />
-                                <span>Show the status on posters (Request, Requested, Downloading with its progress, Stalled…)</span>
+                                <span>Show the status on posters (Request, Requested, Downloading with its progress, Not available yet…)</span>
                             </label>
                         </div>
                         <div class="checkboxContainer">
@@ -114,6 +114,17 @@
                                 <span>Explain how to request at the top of the overview</span>
                             </label>
                         </div>
+                    </div>
+                </div>
+
+                <div class="verticalSection">
+                    <h3 class="sectionTitle">Movie and show pages</h3>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label>
+                            <input is="emby-checkbox" type="checkbox" id="InjectIntoSimilar" />
+                            <span>Add Jellyseerr titles to More Like This</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">Related titles that aren't in the library, picked from what each user watched and liked. Works in every app that shows More Like This.</div>
                     </div>
                 </div>
 
@@ -180,15 +191,19 @@
                 <div class="verticalSection">
                     <h3 class="sectionTitle">Downloads</h3>
                     <div class="inputContainer">
-                        <input is="emby-input" type="number" id="StaleAfterHours" min="1" max="720" label="Show a download as stalled after (hours)" />
+                        <input is="emby-input" type="number" id="StaleAfterHours" min="1" max="720" label="Show a download as not available yet after (hours)" />
                         <div class="fieldDescription">
-                            A download is stalled when Radarr or Sonarr report a problem with it, when it hasn't progressed or is overdue by this many hours,
-                            or when nothing has been in the download queue this long after the request was approved. Titles not released yet are never stalled.
+                            Instead of its progress, when it looks stuck: Radarr or Sonarr report a problem with it, it hasn't progressed or is overdue by this many hours,
+                            or nothing has been in the download queue this long after the request was approved. The reason shows in its details.
                         </div>
+                    </div>
+                    <div class="inputContainer">
+                        <input is="emby-input" type="number" id="DownloadsRefreshSeconds" min="2" max="60" label="Refresh download progress every (seconds)" />
+                        <div class="fieldDescription">Between 2 and 60. Only while someone is looking at a download: Jellyseerr is then asked to read the Radarr and Sonarr queues this often, instead of once a minute.</div>
                     </div>
                     <p class="fieldDescription">
                         Jellyfin administrators, and users with the Manage Requests permission in Jellyseerr, can remove a download: from the Request dialog in Jellyfin web,
-                        or in other apps by removing a stalled title from their favorites. It is removed from Radarr or Sonarr and cleared in Jellyseerr, so it can be requested again.
+                        or in other apps by removing a title that is not available yet from their favorites. It is removed from Radarr or Sonarr and cleared in Jellyseerr, so it can be requested again.
                         For a show with seasons already available, only the open requests are cancelled.
                     </p>
                 </div>
@@ -200,14 +215,14 @@
                             <input is="emby-checkbox" type="checkbox" id="InjectClientScript" />
                             <span>Add a Request button with a season picker to detail pages</span>
                         </label>
-                        <div class="fieldDescription checkboxFieldDescription">Uses the File Transformation plugin when installed, otherwise patches index.html.</div>
+                        <div class="fieldDescription checkboxFieldDescription">Needs the File Transformation plugin, like every option in this section. Without it, the plugin tries to edit index.html in the Jellyfin web folder, which is often read-only and undone by updates.</div>
                     </div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label>
                             <input is="emby-checkbox" type="checkbox" id="ShowDownloadsRow" />
                             <span>Add a Downloads row to the home page</span>
                         </label>
-                        <div class="fieldDescription checkboxFieldDescription">Requests being downloaded, with their progress, stalled ones first. Users see their own requests, unless they can view or manage all requests in Jellyseerr.</div>
+                        <div class="fieldDescription checkboxFieldDescription">Requests being downloaded, with their progress, stuck ones first. Users see their own requests, unless they can view or manage all requests in Jellyseerr.</div>
                     </div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label>
@@ -279,7 +294,7 @@
             var pluginId = '980e2692-ff98-45ad-9eb2-0df748ceb82e';
             var page = document.querySelector('#JellyseerrRequesterConfigPage');
             var textFields = ['JellyseerrUrl', 'ApiKey', 'PublicJellyseerrUrl', 'ChildJellyfinTags', 'ChildArrTags'];
-            var boolFields = ['InjectIntoSearch', 'HideAvailable', 'BadgePosters', 'ShowHintInOverview', 'InjectClientScript', 'AllowUnlinkedUsers', 'Enable4K', 'ShowDiscoverRows', 'DiscoverHideInLibrary', 'ShowDownloadsRow', 'ChildBlockUnrated', 'ShowRecommendationsRow', 'RecommendationsHideInLibrary'];
+            var boolFields = ['InjectIntoSearch', 'InjectIntoSimilar', 'HideAvailable', 'BadgePosters', 'ShowHintInOverview', 'InjectClientScript', 'AllowUnlinkedUsers', 'Enable4K', 'ShowDiscoverRows', 'DiscoverHideInLibrary', 'ShowDownloadsRow', 'ChildBlockUnrated', 'ShowRecommendationsRow', 'RecommendationsHideInLibrary'];
             var recommendationsOptionIds = ['RecommendationsEvery', 'RecommendationsTvUnit', 'RecommendationsItemCount', 'RecommendationsHideInLibrary'];
             var discoverOptionIds = ['DiscoverItemCount', 'DiscoverHideInLibrary'];
             var searchOptionIds = ['MaxResults', 'HideAvailable', 'BadgePosters', 'ShowHintInOverview'];
@@ -289,6 +304,131 @@
             var childAges = [3, 6, 7, 10, 12, 13, 14, 16];
             var countries = { US: 'United States', GB: 'United Kingdom', FR: 'France', DE: 'Germany', CA: 'Canada', AU: 'Australia', ES: 'Spain', IT: 'Italy', NL: 'Netherlands', BR: 'Brazil' };
             var testSeq = 0;
+
+            // Texts are written in English; French when Jellyfin is displayed in it.
+            var french = /^fr\b/i.test(document.documentElement.lang || navigator.language || '');
+            var FRENCH = {
+                "Titles from Jellyseerr or Seerr appear in Jellyfin search, next to your library, and users can request them from any Jellyfin app. Jellyfin web also gets Trending and Popular rows on the home page.": "Les titres de Jellyseerr ou Seerr apparaissent dans la recherche de Jellyfin, à côté de votre médiathèque, et les utilisateurs peuvent les demander depuis n'importe quelle application Jellyfin. Jellyfin web affiche aussi les tendances et les titres populaires sur la page d'accueil.",
+                "Search": "Rechercher",
+                "Titles that aren't in the library yet show up in the Movies and Shows rows.": "Les titres absents de la médiathèque apparaissent dans les lignes Films et Séries.",
+                "Favorite to request": "Un favori pour demander",
+                "The heart button on a movie, a show or a single season sends the request.": "Le cœur sur un film, une série ou une seule saison envoie la demande.",
+                "As the user": "Au nom de l'utilisateur",
+                "Requests use the user's own Jellyseerr account, quotas and approvals.": "Les demandes utilisent le compte Jellyseerr de l'utilisateur, avec ses quotas et ses approbations.",
+                "Connection": "Connexion",
+                "Jellyseerr or Seerr URL": "URL de Jellyseerr ou Seerr",
+                "The address the Jellyfin": "L'adresse que le",
+                "server": "serveur",
+                "uses to reach Jellyseerr or Seerr. Both work the same way.": "Jellyfin utilise pour joindre Jellyseerr ou Seerr. Les deux fonctionnent de la même façon.",
+                "API key": "Clé API",
+                "In Jellyseerr or Seerr: Settings, General, API Key.": "Dans Jellyseerr ou Seerr : Paramètres, Général, Clé API.",
+                "Public Jellyseerr or Seerr URL (optional)": "URL publique de Jellyseerr ou Seerr (facultatif)",
+                "The address users' browsers use for \"Open in Jellyseerr\" links. Leave empty to use the URL above.": "L'adresse utilisée par les navigateurs pour les liens « Ouvrir dans Jellyseerr ». Laissez vide pour utiliser l'URL ci-dessus.",
+                "Test connection": "Tester la connexion",
+                "Search results": "Résultats de recherche",
+                "Add Jellyseerr titles to Jellyfin search": "Ajouter les titres de Jellyseerr à la recherche de Jellyfin",
+                "Works in every app: web, Swiftfin, Android TV and mobile.": "Fonctionne dans toutes les applications : web, Swiftfin, Android TV et mobile.",
+                "Titles per search": "Titres par recherche",
+                "Up to this many movies and this many shows, between 1 and 100. Higher numbers read more pages of Jellyseerr results.": "Nombre maximum de films et nombre maximum de séries, entre 1 et 100. Un nombre plus élevé lit plus de pages de résultats de Jellyseerr.",
+                "Leave out titles that are already fully available": "Ne pas afficher les titres déjà entièrement disponibles",
+                "Show the status on posters (Request, Requested, Downloading with its progress, Not available yet…)": "Afficher le statut sur les affiches (Demander, Demandé, Téléchargement avec sa progression, Pas encore disponible…)",
+                "Explain how to request at the top of the overview": "Expliquer comment faire une demande en haut du résumé",
+                "Movie and show pages": "Pages des films et des séries",
+                "Add Jellyseerr titles to More Like This": "Ajouter les titres de Jellyseerr aux titres similaires",
+                "Related titles that aren't in the library, picked from what each user watched and liked. Works in every app that shows More Like This.": "Des titres proches, absents de la médiathèque, choisis selon ce que chaque utilisateur a regardé et aimé. Fonctionne dans toutes les applications qui affichent les titres similaires.",
+                "Requests": "Demandes",
+                "Let users without a Jellyseerr account request": "Autoriser les demandes des utilisateurs sans compte Jellyseerr",
+                "Users are matched to Jellyseerr by Jellyfin user ID, then by user name. When this is on, users with no match request as the owner of the API key.": "Les utilisateurs sont associés à Jellyseerr par leur identifiant Jellyfin, puis par leur nom. Avec cette option, ceux qui n'ont pas de correspondance font leurs demandes au nom du propriétaire de la clé API.",
+                "Offer 4K requests": "Proposer les demandes en 4K",
+                "Adds a Standard or 4K choice to the Request dialog in Jellyfin web. Needs a 4K server set up in Jellyseerr.": "Ajoute un choix Standard ou 4K à la fenêtre de demande dans Jellyfin web. Nécessite un serveur 4K configuré dans Jellyseerr.",
+                "Users": "Utilisateurs",
+                "Untick a user to turn the plugin off for them: no Jellyseerr titles in their search, no home page rows, no Request button, and they can't request or remove downloads. Jellyfin works for them as if the plugin weren't installed. Pick an age to put a user in child mode.": "Décochez un utilisateur pour désactiver le plugin pour lui : pas de titres de Jellyseerr dans sa recherche, pas de lignes sur la page d'accueil, pas de bouton Demander, et il ne peut ni faire de demandes ni retirer de téléchargements. Jellyfin fonctionne pour lui comme si le plugin n'était pas installé. Choisissez un âge pour activer le mode enfant.",
+                "Users the plugin is on for": "Utilisateurs pour lesquels le plugin est activé",
+                "Child mode": "Mode enfant",
+                "Users in child mode can only request titles rated for their age. Their requests are tagged, so you can let them see only what they asked for with Jellyfin's parental control: in their user settings, Parental control, \"Allow items with tags\".": "En mode enfant, un utilisateur ne peut demander que des titres adaptés à son âge. Ses demandes reçoivent une étiquette : vous pouvez ainsi ne lui montrer que ce qu'il a demandé grâce au contrôle parental de Jellyfin, dans les paramètres de l'utilisateur, en autorisant les éléments qui ont cette étiquette.",
+                "Age ratings from": "Classifications par âge de",
+                "The stricter of this country's and the US rating is used, so one lenient rating can't let a title through. Without either: the UK rating, then the strictest found anywhere.": "La plus stricte entre la classification de ce pays et celle des États-Unis est utilisée, pour qu'une classification trop souple ne laisse pas passer un titre. Sans l'une ni l'autre : celle du Royaume-Uni, puis la plus stricte trouvée ailleurs.",
+                "Refuse titles without an age rating": "Refuser les titres sans classification par âge",
+                "Some titles, often new or obscure ones, have no rating at all on TMDB.": "Certains titres, souvent récents ou peu connus, n'ont aucune classification sur TMDB.",
+                "Jellyfin tags": "Étiquettes Jellyfin",
+                "Comma separated. Added to the movie or show in Jellyfin once it's in the library, and added back if a metadata refresh removes them.": "Séparées par des virgules. Ajoutées au film ou à la série dans Jellyfin dès son arrivée dans la médiathèque, et remises si une actualisation des métadonnées les supprime.",
+                "Radarr and Sonarr tags (optional)": "Étiquettes Radarr et Sonarr (facultatif)",
+                "Comma separated. Sent with the request, in addition to the server's default tags. The tags must already exist in Radarr and Sonarr. If Jellyseerr refuses them, the request is made without them and the Jellyfin log says why.": "Séparées par des virgules. Envoyées avec la demande, en plus des étiquettes par défaut du serveur. Elles doivent déjà exister dans Radarr et Sonarr. Si Jellyseerr les refuse, la demande est faite sans elles et le journal de Jellyfin explique pourquoi.",
+                "Downloads": "Téléchargements",
+                "Show a download as not available yet after (hours)": "Afficher un téléchargement comme pas encore disponible après (heures)",
+                "Instead of its progress, when it looks stuck: Radarr or Sonarr report a problem with it, it hasn't progressed or is overdue by this many hours, or nothing has been in the download queue this long after the request was approved. The reason shows in its details.": "Au lieu de sa progression, quand il semble bloqué : Radarr ou Sonarr signale un problème, il n'a pas progressé ou est en retard depuis ce nombre d'heures, ou rien n'est arrivé dans la file de téléchargement aussi longtemps après l'approbation de la demande. La raison est indiquée dans les détails.",
+                "Refresh download progress every (seconds)": "Actualiser la progression des téléchargements toutes les (secondes)",
+                "Between 2 and 60. Only while someone is looking at a download: Jellyseerr is then asked to read the Radarr and Sonarr queues this often, instead of once a minute.": "Entre 2 et 60. Seulement quand quelqu'un regarde un téléchargement : Jellyseerr lit alors les files de Radarr et Sonarr à cette fréquence, au lieu d'une fois par minute.",
+                "Jellyfin administrators, and users with the Manage Requests permission in Jellyseerr, can remove a download: from the Request dialog in Jellyfin web, or in other apps by removing a title that is not available yet from their favorites. It is removed from Radarr or Sonarr and cleared in Jellyseerr, so it can be requested again. For a show with seasons already available, only the open requests are cancelled.": "Les administrateurs de Jellyfin, et les utilisateurs autorisés à gérer les demandes dans Jellyseerr, peuvent retirer un téléchargement : depuis la fenêtre de demande dans Jellyfin web ou, dans les autres applications, en retirant de leurs favoris un titre pas encore disponible. Il est retiré de Radarr ou Sonarr et effacé de Jellyseerr, et peut donc être demandé à nouveau. Pour une série dont des saisons sont déjà disponibles, seules les demandes en cours sont annulées.",
+                "Add a Request button with a season picker to detail pages": "Ajouter aux pages de détails un bouton Demander avec un choix des saisons",
+                "Needs the File Transformation plugin, like every option in this section. Without it, the plugin tries to edit index.html in the Jellyfin web folder, which is often read-only and undone by updates.": "Nécessite le plugin File Transformation, comme toutes les options de cette section. Sans lui, le plugin essaie de modifier index.html dans le dossier web de Jellyfin, souvent en lecture seule et remplacé à chaque mise à jour.",
+                "Add a Downloads row to the home page": "Ajouter une ligne Téléchargements à la page d'accueil",
+                "Requests being downloaded, with their progress, stuck ones first. Users see their own requests, unless they can view or manage all requests in Jellyseerr.": "Les demandes en cours de téléchargement, avec leur progression, celles qui sont bloquées en premier. Les utilisateurs voient leurs propres demandes, sauf s'ils peuvent voir ou gérer toutes les demandes dans Jellyseerr.",
+                "Add a Recommended for you row to the home page": "Ajouter une ligne Recommandé pour vous à la page d'accueil",
+                "For each user, based on the movies and shows they watched and liked (favorites) in Jellyfin. Titles they've already seen are left out. Completed with popular titles when there aren't enough, for example for a new user.": "Pour chaque utilisateur, selon les films et séries regardés et aimés (favoris) dans Jellyfin. Les titres déjà vus ne sont pas proposés. Complétée par des titres populaires quand il n'y en a pas assez, par exemple pour un nouvel utilisateur.",
+                "Recalculate after this many titles seen": "Recalculer après ce nombre de titres vus",
+                "1 recalculates after each movie or TV title seen. Liking a title always recalculates. Takes a few seconds, in the background.": "1 recalcule après chaque film ou titre TV vu. Aimer un titre recalcule toujours. Prend quelques secondes, en arrière-plan.",
+                "For TV, count as one title seen": "Pour la TV, compter comme un titre vu",
+                "Each episode": "Chaque épisode",
+                "Each finished season": "Chaque saison terminée",
+                "Each finished show": "Chaque série terminée",
+                "A season or show is finished when every episode in the library has been watched.": "Une saison ou une série est terminée quand tous les épisodes de la médiathèque ont été vus.",
+                "Titles in the row": "Titres dans la ligne",
+                "Between 1 and 60.": "Entre 1 et 60.",
+                "Only recommend titles that aren't in the library": "Ne recommander que des titres absents de la médiathèque",
+                "When off, unseen library titles are recommended too, with a check mark. At least half of the row is kept for titles to request.": "Sinon, les titres non vus de la médiathèque sont aussi recommandés, avec une coche. Au moins la moitié de la ligne est réservée aux titres à demander.",
+                "Add Trending, Popular Movies and Popular TV Shows rows to the home page": "Ajouter les lignes Tendances, Films populaires et Séries populaires à la page d'accueil",
+                "Rows come from Jellyseerr's Discover page and show below Jellyfin's own home sections. Titles that aren't in the library open their request page.": "Ces lignes viennent de la page Découvrir de Jellyseerr et s'affichent sous les sections de Jellyfin. Les titres absents de la médiathèque ouvrent leur page de demande.",
+                "Titles per row": "Titres par ligne",
+                "Leave out titles that are already in the library": "Ne pas afficher les titres déjà dans la médiathèque",
+                "When off, they're shown with a check mark and open the library item.": "Sinon, ils sont affichés avec une coche et ouvrent la page de la médiathèque.",
+                "Restart Jellyfin after saving for this change to take effect.": "Redémarrez Jellyfin après l'enregistrement pour appliquer ce changement.",
+                "Save": "Enregistrer",
+                "United States": "États-Unis",
+                "United Kingdom": "Royaume-Uni",
+                "France": "France",
+                "Germany": "Allemagne",
+                "Canada": "Canada",
+                "Australia": "Australie",
+                "Spain": "Espagne",
+                "Italy": "Italie",
+                "Netherlands": "Pays-Bas",
+                "Brazil": "Brésil",
+                "Adult": "Adulte",
+                "Child, up to {0}": "Enfant, jusqu'à {0} ans",
+                "Child mode for {0}": "Mode enfant pour {0}",
+                "Enter the Jellyseerr URL and API key to test the connection.": "Saisissez l'URL et la clé API de Jellyseerr pour tester la connexion.",
+                "Testing connection…": "Test de la connexion…",
+                "Could not reach Jellyfin: {0}": "Impossible de joindre Jellyfin : {0}"
+            };
+
+            function t(english, value) {
+                return ((french && FRENCH[english]) || english).replace('{0}', value);
+            }
+
+            // Texts and labels of the page itself, once Jellyfin has made its own elements of the fields.
+            function translatePage() {
+                if (!french) {
+                    return;
+                }
+                page.querySelectorAll('[label],[aria-label]').forEach(function (node) {
+                    ['label', 'aria-label'].forEach(function (name) {
+                        if (FRENCH[node.getAttribute(name)]) {
+                            node.setAttribute(name, FRENCH[node.getAttribute(name)]);
+                        }
+                    });
+                });
+                var walker = document.createTreeWalker(page.querySelector('[data-role="content"]'), NodeFilter.SHOW_TEXT);
+                while (walker.nextNode()) {
+                    var node = walker.currentNode;
+                    var text = FRENCH[node.data.replace(/\s+/g, ' ').trim()];
+                    // User names are left alone, even one called "Search".
+                    if (text && !node.parentNode.closest('#userList')) {
+                        // Keeps the spaces around it: the text can go on in the next element.
+                        node.data = node.data.replace(/^(\s*)[\s\S]*?(\s*)$/, function (_, before, after) { return before + text + after; });
+                    }
+                }
+            }
 
             function el(id) { return page.querySelector('#' + id); }
 
@@ -341,15 +481,15 @@
                 el('userList').innerHTML = users.slice().sort(function (a, b) { return a.Name.localeCompare(b.Name); }).map(function (user) {
                     var age = childAgeOf(user.Id);
                     var ages = childAges.indexOf(age) < 0 && age !== null ? childAges.concat([age]).sort(function (a, b) { return a - b; }) : childAges;
-                    var options = '<option value="">Adult</option>' + ages.map(function (a) {
-                        return '<option value="' + a + '"' + (a === age ? ' selected' : '') + '>Child, up to ' + a + '</option>';
+                    var options = '<option value="">' + t('Adult') + '</option>' + ages.map(function (a) {
+                        return '<option value="' + a + '"' + (a === age ? ' selected' : '') + '>' + escapeHtml(t('Child, up to {0}', a)) + '</option>';
                     }).join('');
                     var enabled = off.indexOf(normalizeId(user.Id)) < 0;
                     return '<div class="jsr-user-row" data-user-id="' + escapeHtml(user.Id) + '">'
                         + '<div class="checkboxContainer"><label>'
                         + '<input is="emby-checkbox" type="checkbox" class="jsr-user"' + (enabled ? ' checked' : '') + ' />'
                         + '<span>' + escapeHtml(user.Name) + '</span></label></div>'
-                        + '<select class="jsr-age emby-select-withcolor emby-select" aria-label="Child mode for ' + escapeHtml(user.Name) + '"' + (enabled ? '' : ' disabled') + '>' + options + '</select>'
+                        + '<select class="jsr-age emby-select-withcolor emby-select" aria-label="' + escapeHtml(t('Child mode for {0}', user.Name)) + '"' + (enabled ? '' : ' disabled') + '>' + options + '</select>'
                         + '</div>';
                 }).join('');
             }
@@ -393,7 +533,7 @@
                     codes.push(selected);
                 }
                 el('RatingCountry').innerHTML = codes.map(function (code) {
-                    return '<option value="' + escapeHtml(code) + '">' + escapeHtml(countries[code] || code) + '</option>';
+                    return '<option value="' + escapeHtml(code) + '">' + escapeHtml(t(countries[code] || code)) + '</option>';
                 }).join('');
                 el('RatingCountry').value = selected || 'US';
             }
@@ -411,14 +551,14 @@
                 var url = el('JellyseerrUrl').value.trim();
                 var apiKey = el('ApiKey').value.trim();
                 if (!url || !apiKey) {
-                    setStatus('idle', 'Enter the Jellyseerr URL and API key to test the connection.');
+                    setStatus('idle', t('Enter the Jellyseerr URL and API key to test the connection.'));
                     return;
                 }
 
                 var seq = ++testSeq;
                 var button = el('btnTestConnection');
                 button.disabled = true;
-                setStatus('busy', 'Testing connection…');
+                setStatus('busy', t('Testing connection…'));
                 fetch(ApiClient.getUrl('JellyseerrRequester/TestConnection'), {
                     method: 'POST',
                     headers: {
@@ -434,7 +574,7 @@
                     });
                 }).catch(function (err) {
                     if (seq === testSeq) {
-                        setStatus('error', 'Could not reach Jellyfin: ' + err.message);
+                        setStatus('error', t('Could not reach Jellyfin: {0}', err.message));
                     }
                 }).then(function () {
                     button.disabled = false;
@@ -443,6 +583,7 @@
 
             page.addEventListener('pageshow', function () {
                 Dashboard.showLoadingMsg();
+                translatePage();
                 Promise.all([ApiClient.getPluginConfiguration(pluginId), ApiClient.getUsers().catch(function () { return []; })]).then(function (res) {
                     var config = res[0];
                     disabledUserIds = config.DisabledUserIds || [];
@@ -454,6 +595,7 @@
                     el('MaxResults').value = config.MaxResults || 20;
                     el('StaleAfterHours').value = config.StaleAfterHours || 24;
                     el('DiscoverItemCount').value = config.DiscoverItemCount || 20;
+                    el('DownloadsRefreshSeconds').value = config.DownloadsRefreshSeconds || 5;
                     el('RecommendationsEvery').value = config.RecommendationsEvery || 1;
                     el('RecommendationsTvUnit').value = config.RecommendationsTvUnit || 'episode';
                     el('RecommendationsItemCount').value = config.RecommendationsItemCount || 20;
@@ -498,6 +640,7 @@
                     config.MaxResults = Math.min(100, Math.max(1, parseInt(el('MaxResults').value, 10) || 20));
                     config.StaleAfterHours = Math.min(720, Math.max(1, parseInt(el('StaleAfterHours').value, 10) || 24));
                     config.DiscoverItemCount = Math.min(60, Math.max(1, parseInt(el('DiscoverItemCount').value, 10) || 20));
+                    config.DownloadsRefreshSeconds = Math.min(60, Math.max(2, parseInt(el('DownloadsRefreshSeconds').value, 10) || 5));
                     config.RecommendationsEvery = Math.min(100, Math.max(1, parseInt(el('RecommendationsEvery').value, 10) || 1));
                     config.RecommendationsTvUnit = el('RecommendationsTvUnit').value || 'episode';
                     config.RecommendationsItemCount = Math.min(60, Math.max(1, parseInt(el('RecommendationsItemCount').value, 10) || 20));
@@ -512,6 +655,7 @@
                         el('StaleAfterHours').value = config.StaleAfterHours;
                         el('DiscoverItemCount').value = config.DiscoverItemCount;
                         el('RecommendationsEvery').value = config.RecommendationsEvery;
+                        el('DownloadsRefreshSeconds').value = config.DownloadsRefreshSeconds;
                         el('RecommendationsItemCount').value = config.RecommendationsItemCount;
                     });
                 });

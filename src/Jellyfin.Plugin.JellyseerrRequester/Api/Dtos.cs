@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
+using Jellyfin.Plugin.JellyseerrRequester.Localization;
 
 namespace Jellyfin.Plugin.JellyseerrRequester.Api;
 
@@ -42,6 +43,9 @@ public class ClientConfigDto
     /// <summary>Gets or sets a value indicating whether the Downloads row is added to the home page.</summary>
     public bool DownloadsRow { get; set; }
 
+    /// <summary>Gets or sets how often to refresh download progress, in seconds.</summary>
+    public int DownloadsRefreshSeconds { get; set; }
+
     /// <summary>Gets or sets a value indicating whether the Recommended for you row is added to the home page.</summary>
     public bool RecommendationsRow { get; set; }
 
@@ -78,11 +82,19 @@ public class DownloadDto
     /// <summary>Gets or sets when the request was approved (or the media last changed).</summary>
     public DateTime? Since { get; set; }
 
-    /// <summary>Gets or sets a short label, e.g. "45% · 1h 20m" or "Stalled".</summary>
-    public string Short { get; set; } = string.Empty;
+    /// <summary>Gets a short label, e.g. "45% · 1 h 20 min" or "Not available yet".</summary>
+    public string Short => ShortText?.ToString() ?? string.Empty;
 
-    /// <summary>Gets or sets a one-sentence description.</summary>
-    public string Summary { get; set; } = string.Empty;
+    /// <summary>Gets a one-sentence description.</summary>
+    public string Summary => SummaryText?.ToString() ?? string.Empty;
+
+    /// <summary>Gets or sets the short label, translated when read.</summary>
+    [JsonIgnore]
+    public Text? ShortText { get; set; }
+
+    /// <summary>Gets or sets the description, translated when read.</summary>
+    [JsonIgnore]
+    public Text? SummaryText { get; set; }
 }
 
 /// <summary>
@@ -111,8 +123,12 @@ public class DiscoverItemDto
     /// <summary>Gets or sets the media status (see MediaStatus).</summary>
     public int Status { get; set; } = 1;
 
-    /// <summary>Gets or sets the primary image tag (virtual items only).</summary>
-    public string? ImageTag { get; set; }
+    /// <summary>Gets the primary image tag (virtual items only), for the language of the current request.</summary>
+    public string? ImageTag => Localizer.LocalizeTag(PosterTag);
+
+    /// <summary>Gets or sets the primary image tag, for any language.</summary>
+    [JsonIgnore]
+    public string? PosterTag { get; set; }
 
     /// <summary>Gets or sets the TMDB poster path.</summary>
     public string? PosterPath { get; set; }
@@ -123,18 +139,22 @@ public class DiscoverItemDto
     /// <summary>Gets or sets who requested it (Downloads row only).</summary>
     public string? RequestedBy { get; set; }
 
-    /// <summary>Gets or sets why it's recommended, e.g. "Because you liked Dune" (recommendations only).</summary>
-    public string? Reason { get; set; }
+    /// <summary>Gets why it's recommended, e.g. "Because you liked Dune" (recommendations only).</summary>
+    public string? Reason => ReasonText?.ToString();
+
+    /// <summary>Gets or sets why it's recommended, translated when read.</summary>
+    [JsonIgnore]
+    public Text? ReasonText { get; set; }
 
     /// <summary>
     /// Copies the title with a reason, so it doesn't leak into the shared cache.
     /// </summary>
     /// <param name="reason">Why it's recommended.</param>
     /// <returns>A shallow copy.</returns>
-    public DiscoverItemDto WithReason(string reason)
+    public DiscoverItemDto WithReason(Text reason)
     {
         var copy = (DiscoverItemDto)MemberwiseClone();
-        copy.Reason = reason;
+        copy.ReasonText = reason;
         return copy;
     }
 }
