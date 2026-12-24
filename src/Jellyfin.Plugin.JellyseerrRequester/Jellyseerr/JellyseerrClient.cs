@@ -111,6 +111,30 @@ public class JellyseerrClient
     }
 
     /// <summary>
+    /// Gets popular movies or shows with a TMDB keyword or genre (Jellyseerr's Discover filters).
+    /// </summary>
+    /// <param name="mediaType">"movie" or "tv".</param>
+    /// <param name="filter">"keywords" or "genre".</param>
+    /// <param name="id">TMDB keyword or genre id.</param>
+    /// <param name="page">Result page (1-based).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>Raw discover response.</returns>
+    public Task<JsonNode?> DiscoverFilteredAsync(string mediaType, string filter, int id, int page, CancellationToken cancellationToken)
+    {
+        var path = string.Format(CultureInfo.InvariantCulture, "/api/v1/discover/{0}?{1}={2}&page={3}", mediaType == "movie" ? "movies" : "tv", filter, id, page);
+        return SendAsync(HttpMethod.Get, path, null, null, cancellationToken);
+    }
+
+    /// <summary>
+    /// Searches TMDB keywords by name.
+    /// </summary>
+    /// <param name="query">Keyword name.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>Raw response: matching keywords with their id and name.</returns>
+    public Task<JsonNode?> SearchKeywordAsync(string query, CancellationToken cancellationToken)
+        => SendAsync(HttpMethod.Get, "/api/v1/search/keyword?query=" + EncodeQuery(query) + "&page=1", null, null, cancellationToken);
+
+    /// <summary>
     /// Gets TV show details including seasons and their availability.
     /// </summary>
     /// <param name="tmdbId">TMDB id.</param>

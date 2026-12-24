@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Net.Mime;
 using System.Threading;
 using System.Threading.Tasks;
@@ -74,6 +75,7 @@ public class JellyseerrRequesterController : ControllerBase
             DiscoverRows = config.ShowDiscoverRows,
             DownloadsRow = config.ShowDownloadsRow,
             RecommendationsRow = config.ShowRecommendationsRow,
+            SeasonalRows = config.ShowSeasonalRows,
             DownloadsRefreshSeconds = (int)config.DownloadsRefreshInterval().TotalSeconds,
             PublicUrl = (string.IsNullOrWhiteSpace(config.PublicJellyseerrUrl) ? config.JellyseerrUrl : config.PublicJellyseerrUrl).TrimEnd('/')
         };
@@ -91,6 +93,7 @@ public class JellyseerrRequesterController : ControllerBase
             dto.DiscoverRows = false;
             dto.DownloadsRow = false;
             dto.RecommendationsRow = false;
+            dto.SeasonalRows = false;
             dto.Reason = RequesterService.DisabledMessage;
             return dto;
         }
@@ -158,6 +161,16 @@ public class JellyseerrRequesterController : ControllerBase
     [Authorize]
     public Task<ActionResult<DiscoverResponseDto>> GetRecommendations(CancellationToken cancellationToken)
         => Run(() => _service.RecommendationsAsync(User, cancellationToken));
+
+    /// <summary>
+    /// Gets the rows for the time of year (Christmas, Valentine's Day…), none outside these periods.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The rows on today's date.</returns>
+    [HttpGet("Seasonal")]
+    [Authorize]
+    public Task<ActionResult<List<SeasonalRowDto>>> GetSeasonal(CancellationToken cancellationToken)
+        => Run(() => _service.SeasonalAsync(User, cancellationToken));
 
     /// <summary>
     /// Gets the titles being downloaded, with their progress; stalled ones first.

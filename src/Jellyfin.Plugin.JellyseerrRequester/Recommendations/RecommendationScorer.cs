@@ -183,12 +183,31 @@ public static class RecommendationScorer
             });
     }
 
+    /// <summary>
+    /// Orders a list for a user: its own order counts most, moved up when a title matches their taste.
+    /// </summary>
+    /// <typeparam name="T">Title type.</typeparam>
+    /// <param name="items">Titles, in the list's own order.</param>
+    /// <param name="genresOf">A title's TMDB genres.</param>
+    /// <param name="taste">The user's taste (see <see cref="Taste"/>); empty for a new user.</param>
+    /// <returns>Titles, best first.</returns>
+    public static List<T> RankForTaste<T>(IReadOnlyList<T> items, Func<T, IEnumerable<int>> genresOf, IReadOnlyDictionary<int, double> taste)
+        => items
+            .Select((item, rank) => (item, rank, Score: 1 / (1 + (0.1 * rank)) * (0.5 + Affinity(genresOf(item), taste))))
+            .OrderByDescending(i => i.Score)
+            .ThenBy(i => i.rank)
+            .Select(i => i.item)
+            .ToList();
+
     // 0 to 1: how well the title's genres match what the user watches and likes.
-    private static double Affinity(SearchItemDto item, IReadOnlyDictionary<int, double> taste)
+    private static double Affinity(IEnumerable<int> genreIds, IReadOnlyDictionary<int, double> taste)
     {
-        var genres = Normalize(item.GenreIds);
+        var genres = Normalize(genreIds);
         return genres.Count == 0 || taste.Count == 0 ? 0.5 : genres.Average(g => taste.GetValueOrDefault(g));
     }
+
+    // 0 to 1: how well the title's genres match what the user watches and likes.
+    private static double Affinity(SearchItemDto item, IReadOnlyDictionary<int, double> taste) => Affinity(item.GenreIds, taste);
 
     /// <summary>
     /// Fills a row in ranked order while keeping at least half of it, from the start on, for titles that aren't in

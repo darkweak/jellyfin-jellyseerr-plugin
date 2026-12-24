@@ -57,6 +57,13 @@ public static partial class Localizer
         ["Because you watched {0}"] = "Parce que vous avez regardé {0}",
         ["Popular right now"] = "Populaire en ce moment",
 
+        // Seasonal rows.
+        ["Movies and shows for Valentine's Day"] = "Films et séries pour la Saint-Valentin",
+        ["Easter movies and shows"] = "Films et séries de Pâques",
+        ["Halloween movies and shows"] = "Films et séries d'Halloween",
+        ["Christmas movies and shows"] = "Films et séries de Noël",
+        ["New Year's Eve movies and shows"] = "Films et séries du Nouvel An",
+
         // Detail pages.
         ["Season {0}"] = "Saison {0}",
         ["{0} episodes."] = "{0} épisodes.",

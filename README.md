@@ -5,7 +5,6 @@
 **Search Jellyseerr from inside Jellyfin, and request what's missing from any app, on any screen.**
 
 ![Jellyfin 12.x](https://img.shields.io/badge/Jellyfin-12.x-00a4dc?style=flat-square&logo=jellyfin&logoColor=white)
-![Jellyfin 10.11.x](https://img.shields.io/badge/Jellyfin-10.11.x-00a4dc?style=flat-square&logo=jellyfin&logoColor=white)
 ![Version 1.4.0](https://img.shields.io/badge/version-1.4.0-4f46e5?style=flat-square)
 ![Works with Jellyseerr, Overseerr and Seerr](https://img.shields.io/badge/works%20with-Jellyseerr%20%C2%B7%20Overseerr%20%C2%B7%20Seerr-4f46e5?style=flat-square)
 
@@ -28,7 +27,7 @@ Apple TV, Android TV, iOS and Android.
 > [!IMPORTANT]
 > **The [File Transformation](https://github.com/IAmParadox27/jellyfin-plugin-file-transformation) plugin is needed**
 > for everything this plugin adds to Jellyfin web: the Request button and dialog, live download progress, and the
-> Downloads, Recommended, Trending and Popular rows. [Install it first](#install). Search, status badges,
+> Downloads, seasonal, Recommended, Trending and Popular rows. [Install it first](#install). Search, status badges,
 > More Like This and requesting with the heart work without it, in every app.
 
 <p align="center">
@@ -118,7 +117,23 @@ Jellyfin web's home page gets three more rows, below Jellyfin's own sections: **
 their status badge and open their request page. Titles already in the library get a check mark and open the
 library item, or can be left out. Each row links to the full list in Jellyseerr.
 
-### 6. Recommended for you
+### 6. Seasonal rows
+At the right time of year, Jellyfin web's home page gets a row for the season, above *Recommended for you*:
+
+| Row | When |
+|---|---|
+| Movies and shows for Valentine's Day | February 1 to 14 |
+| Easter movies and shows | The two weeks before Easter, to Easter Monday |
+| Halloween movies and shows | October |
+| Christmas movies and shows | December |
+| New Year's Eve movies and shows | December 26 to January 1 |
+
+They hold the most popular movies and shows with the matching TMDB keyword (*christmas*, *halloween*…), moved up
+when they match the genres the user watches and likes. Titles in the library get a check mark and open the library
+item; at least half of the row is kept for titles to request. Dates follow the Jellyfin server's clock. A row with
+fewer than 6 titles isn't shown.
+
+### 7. Recommended for you
 Jellyfin web's home page also gets a **Recommended for you** row for each user, based on what they watched and liked
 (favorites) in Jellyfin. Each title says why it's there: *Because you watched The Matrix*. Titles they've already seen,
 started or liked are left out; unseen ones from the library are included with a check mark, unless turned off.
@@ -128,7 +143,7 @@ enough recommendations, as for a new user, the row is completed with popular tit
 Recommendations are recalculated in the background after each movie or episode seen, and when a title is liked.
 You can make that every few titles, and count whole seasons or shows instead of episodes.
 
-### 7. More Like This
+### 8. More Like This
 On a movie or show page, **More Like This** mixes in related titles that aren't in the library, with their status badge.
 They're ordered by how close they are and by what the user watched and liked; titles already seen are left out.
 It works in every app that shows the section, and on the pages of titles that aren't in the library too.
@@ -137,7 +152,7 @@ It works in every app that shows the section, and on the pages of titles that ar
   <img src="docs/more-like-this.jpg" width="860" alt="The More Like This row of a movie: one title from the library, and five others with their status: Request, Downloading, Requested and Queued.">
 </p>
 
-### 8. In English and in French
+### 9. In English and in French
 Everything the plugin shows is in French for people who use Jellyfin in French: web, posters, title pages, messages and
 the settings page. In Jellyfin web it follows the display language; in other apps, the language the app asks for, or the
 server's (*Dashboard → General*) when it doesn't say. Other languages get English. Titles and descriptions come from
@@ -158,16 +173,13 @@ hidden, since there's nothing to play yet.
 
 ## Install
 
-1. **Check your Jellyfin version** in *Dashboard → General*, or at `http://<server>:8096/System/Info/Public`.
+1. **Check your Jellyfin version** in *Dashboard → General*, or at `http://<server>:8096/System/Info/Public`. The plugin
+   needs Jellyfin 12.x.
 2. **Install the File Transformation plugin**, needed for the features in Jellyfin web. Under
    *Dashboard → Plugins → Repositories*, add `https://www.iamparadox.dev/jellyfin/plugins/manifest.json`, then install
    **File Transformation** from the catalog.
-3. **Get the matching zip** from `dist/`, or [build it](#build):
-
-   | Jellyfin | Zip |
-   |---|---|
-   | 12.x | `jellyseerr-requester_1.4.0.0_jf12.zip` |
-   | 10.11.x | `jellyseerr-requester_1.4.0.0_jf10.11.zip` |
+3. **Get the zip** `jellyseerr-requester_1.4.0.0_jf12.zip` from the
+   [releases](https://github.com/darkweak/jellyfin-jellyseerr-plugin/releases) or `dist/`, or [build it](#build).
 
 4. **Stop Jellyfin.** Extract `Jellyfin.Plugin.JellyseerrRequester.dll` into
    `<jellyfin config>/plugins/JellyseerrRequester/`, replacing any older copy. In Docker that's usually
@@ -234,7 +246,8 @@ Use **Test connection** again after changing the URL or key.
 | Offer 4K requests | Off. Adds the Standard / 4K choice; needs a 4K server in Jellyseerr |
 | Request button with season picker | On. Web only; restart Jellyfin after changing it |
 | Trending and Popular rows on the home page | On. Web only; restart Jellyfin after turning it on or off |
-| Titles per row | 20 |
+| Seasonal rows on the home page | On. Christmas, Halloween, Valentine's Day, Easter and New Year's Eve, each in its season |
+| Titles per row | 20. Trending, Popular and seasonal rows |
 | Leave out titles that are already in the library | Off. When off, they show with a check mark and open the library item |
 | Downloads row on the home page | On. Web only; restart Jellyfin after turning it on or off. Users see their own requests unless they can view all requests in Jellyseerr |
 
@@ -273,7 +286,7 @@ Use **Test connection** again after changing the URL or key.
 
 ### Child mode
 A user in child mode only sees and requests titles whose TMDB age rating is at or below their age. Titles above it
-are left out of their search results and of the Recommended, Trending and Popular home page rows (as are unrated ones, unless
+are left out of their search results and of the seasonal, Recommended, Trending and Popular home page rows (as are unrated ones, unless
 *Refuse titles without an age rating* is off). Jellyseerr results carry no rating, so the plugin looks each one up;
 the first search for a term, or the first home page load, can take a few seconds longer. Titles whose rating isn't
 known in time (4 seconds for search, 8 for home rows) are left out until the next try. Ratings are cached for 12 hours.
@@ -346,6 +359,17 @@ cached for 10 minutes on the server.
 </details>
 
 <details>
+<summary><b>No seasonal row</b></summary>
+<br>
+
+Each row only shows in its season, on the Jellyfin server's date (see [Seasonal rows](#6-seasonal-rows)), with
+*Seasonal rows on the home page* turned on. It needs Jellyseerr's Discover filters, in recent Jellyseerr, Overseerr
+and Seerr versions. Search the Jellyfin log for `seasonal row`: it says when Jellyseerr didn't answer or a TMDB keyword wasn't
+found. The lists are cached for 10 minutes on the server.
+
+</details>
+
+<details>
 <summary><b>No Recommended for you row</b></summary>
 <br>
 
@@ -403,14 +427,13 @@ flowchart LR
 Needs the .NET 10 SDK, or Docker.
 
 ```sh
-./build.sh   # dist/jellyseerr-requester_<version>_jf12.zip and _jf10.11.zip
+./build.sh   # dist/jellyseerr-requester_<version>_jf12.zip
 ```
 
-Or one target at a time:
+Or only the DLL:
 
 ```sh
-dotnet publish src/Jellyfin.Plugin.JellyseerrRequester -c Release                          # Jellyfin 12.x
-dotnet publish src/Jellyfin.Plugin.JellyseerrRequester -c Release -p:JellyfinTarget=10.11  # Jellyfin 10.11.x
+dotnet publish src/Jellyfin.Plugin.JellyseerrRequester -c Release
 ```
 
 <details>
@@ -428,6 +451,7 @@ src/Jellyfin.Plugin.JellyseerrRequester/
   Virtual/PosterRenderer.cs                TMDB artwork and status badges
   Virtual/PosterBadge.cs                   which badge a title gets
   Recommendations/                         per-user recommendations: when to recalculate, ranking, storage
+  Recommendations/SeasonalCalendar.cs      seasonal rows and their dates
   Virtual/VirtualId.cs                     self-describing virtual item ids
   Api/                                     endpoints used by the web script and the settings page
   Localization/                            French texts, and which language to use

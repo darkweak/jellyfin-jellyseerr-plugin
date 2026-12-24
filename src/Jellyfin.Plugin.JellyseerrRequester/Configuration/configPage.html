@@ -263,6 +263,13 @@
                         </label>
                         <div class="fieldDescription checkboxFieldDescription">Rows come from Jellyseerr's Discover page and show below Jellyfin's own home sections. Titles that aren't in the library open their request page.</div>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label>
+                            <input is="emby-checkbox" type="checkbox" id="ShowSeasonalRows" />
+                            <span>Add seasonal rows to the home page</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">Christmas movies and shows in December, Halloween in October, Valentine's Day in early February, Easter in the two weeks before it, New Year's Eve from December 26. The most popular titles for the season, ordered for each user from the genres they watch and like. On the Jellyfin server's date.</div>
+                    </div>
                     <div id="discoverOptions" class="jsr-group">
                         <div class="inputContainer">
                             <input is="emby-input" type="number" id="DiscoverItemCount" min="1" max="60" label="Titles per row" />
@@ -294,7 +301,7 @@
             var pluginId = '980e2692-ff98-45ad-9eb2-0df748ceb82e';
             var page = document.querySelector('#JellyseerrRequesterConfigPage');
             var textFields = ['JellyseerrUrl', 'ApiKey', 'PublicJellyseerrUrl', 'ChildJellyfinTags', 'ChildArrTags'];
-            var boolFields = ['InjectIntoSearch', 'InjectIntoSimilar', 'HideAvailable', 'BadgePosters', 'ShowHintInOverview', 'InjectClientScript', 'AllowUnlinkedUsers', 'Enable4K', 'ShowDiscoverRows', 'DiscoverHideInLibrary', 'ShowDownloadsRow', 'ChildBlockUnrated', 'ShowRecommendationsRow', 'RecommendationsHideInLibrary'];
+            var boolFields = ['InjectIntoSearch', 'InjectIntoSimilar', 'HideAvailable', 'BadgePosters', 'ShowHintInOverview', 'InjectClientScript', 'AllowUnlinkedUsers', 'Enable4K', 'ShowDiscoverRows', 'DiscoverHideInLibrary', 'ShowDownloadsRow', 'ChildBlockUnrated', 'ShowRecommendationsRow', 'RecommendationsHideInLibrary', 'ShowSeasonalRows'];
             var recommendationsOptionIds = ['RecommendationsEvery', 'RecommendationsTvUnit', 'RecommendationsItemCount', 'RecommendationsHideInLibrary'];
             var discoverOptionIds = ['DiscoverItemCount', 'DiscoverHideInLibrary'];
             var searchOptionIds = ['MaxResults', 'HideAvailable', 'BadgePosters', 'ShowHintInOverview'];
@@ -379,6 +386,8 @@
                 "When off, unseen library titles are recommended too, with a check mark. At least half of the row is kept for titles to request.": "Sinon, les titres non vus de la médiathèque sont aussi recommandés, avec une coche. Au moins la moitié de la ligne est réservée aux titres à demander.",
                 "Add Trending, Popular Movies and Popular TV Shows rows to the home page": "Ajouter les lignes Tendances, Films populaires et Séries populaires à la page d'accueil",
                 "Rows come from Jellyseerr's Discover page and show below Jellyfin's own home sections. Titles that aren't in the library open their request page.": "Ces lignes viennent de la page Découvrir de Jellyseerr et s'affichent sous les sections de Jellyfin. Les titres absents de la médiathèque ouvrent leur page de demande.",
+                "Add seasonal rows to the home page": "Ajouter des lignes de saison à la page d'accueil",
+                "Christmas movies and shows in December, Halloween in October, Valentine's Day in early February, Easter in the two weeks before it, New Year's Eve from December 26. The most popular titles for the season, ordered for each user from the genres they watch and like. On the Jellyfin server's date.": "Films et séries de Noël en décembre, d'Halloween en octobre, de la Saint-Valentin début février, de Pâques les deux semaines qui précèdent, du Nouvel An à partir du 26 décembre. Les titres les plus populaires de la saison, classés pour chaque utilisateur selon les genres qu'il regarde et aime. Selon la date du serveur Jellyfin.",
                 "Titles per row": "Titres par ligne",
                 "Leave out titles that are already in the library": "Ne pas afficher les titres déjà dans la médiathèque",
                 "When off, they're shown with a check mark and open the library item.": "Sinon, ils sont affichés avec une coche et ouvrent la page de la médiathèque.",
@@ -439,8 +448,9 @@
                 searchOptionIds.forEach(function (id) { el(id).disabled = !on; });
             }
 
+            // Also used by the seasonal rows.
             function syncDiscoverOptions() {
-                var on = el('ShowDiscoverRows').checked;
+                var on = el('ShowDiscoverRows').checked || el('ShowSeasonalRows').checked;
                 el('discoverOptions').classList.toggle('jsr-off', !on);
                 discoverOptionIds.forEach(function (id) { el(id).disabled = !on; });
             }
@@ -453,7 +463,7 @@
 
             // The web script is loaded at startup when either web feature is on.
             function needsClientScript() {
-                return el('InjectClientScript').checked || el('ShowDiscoverRows').checked || el('ShowDownloadsRow').checked || el('ShowRecommendationsRow').checked;
+                return el('InjectClientScript').checked || el('ShowDiscoverRows').checked || el('ShowDownloadsRow').checked || el('ShowRecommendationsRow').checked || el('ShowSeasonalRows').checked;
             }
 
             function syncRestartNotice() {
@@ -599,7 +609,7 @@
                     el('RecommendationsEvery').value = config.RecommendationsEvery || 1;
                     el('RecommendationsTvUnit').value = config.RecommendationsTvUnit || 'episode';
                     el('RecommendationsItemCount').value = config.RecommendationsItemCount || 20;
-                    savedClientScript = !!config.InjectClientScript || !!config.ShowDiscoverRows || !!config.ShowDownloadsRow || !!config.ShowRecommendationsRow;
+                    savedClientScript = !!config.InjectClientScript || !!config.ShowDiscoverRows || !!config.ShowDownloadsRow || !!config.ShowRecommendationsRow || !!config.ShowSeasonalRows;
                     syncSearchOptions();
                     syncRecommendationsOptions();
                     syncDiscoverOptions();
@@ -617,6 +627,10 @@
             el('InjectClientScript').addEventListener('change', syncRestartNotice);
             el('ShowDownloadsRow').addEventListener('change', syncRestartNotice);
             el('ShowDiscoverRows').addEventListener('change', function () {
+                syncDiscoverOptions();
+                syncRestartNotice();
+            });
+            el('ShowSeasonalRows').addEventListener('change', function () {
                 syncDiscoverOptions();
                 syncRestartNotice();
             });

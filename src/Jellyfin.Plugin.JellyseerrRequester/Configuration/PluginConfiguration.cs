@@ -80,7 +80,13 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool ShowDiscoverRows { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the number of titles per home page row.
+    /// Gets or sets a value indicating whether rows that depend on the time of year (Christmas, Valentine's Day,
+    /// Halloween…) are added to the Jellyfin web home page while it's their season.
+    /// </summary>
+    public bool ShowSeasonalRows { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the number of titles per home page row (discover and seasonal rows).
     /// </summary>
     public int DiscoverItemCount { get; set; } = 20;
 
@@ -202,7 +208,7 @@ public class PluginConfiguration : BasePluginConfiguration
     /// Whether the web client script is needed (Request button or home page rows).
     /// </summary>
     /// <returns>True when the script should be injected.</returns>
-    public bool NeedsClientScript() => InjectClientScript || ShowDiscoverRows || ShowDownloadsRow || ShowRecommendationsRow;
+    public bool NeedsClientScript() => InjectClientScript || ShowDiscoverRows || ShowDownloadsRow || ShowRecommendationsRow || ShowSeasonalRows;
 }
 
 /// <summary>

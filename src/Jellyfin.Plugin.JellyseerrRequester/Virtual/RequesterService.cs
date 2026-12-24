@@ -29,7 +29,7 @@ namespace Jellyfin.Plugin.JellyseerrRequester.Virtual;
 /// Jellyseerr titles exposed as virtual Jellyfin items, plus request handling shared by the
 /// plugin API (web dialog) and the search/favorite hooks (all clients).
 /// </summary>
-public class RequesterService
+public partial class RequesterService
 {
     // Jellyfin's internal claim type for the user id (Jellyfin.Api.Constants.InternalClaimTypes.UserId).
     private const string UserIdClaim = "Jellyfin-UserId";

@@ -195,6 +195,19 @@ public sealed class RecommendationService : IHostedService, IDisposable
         }
     }
 
+    /// <summary>
+    /// Gets the genres a user watches and likes most, as last calculated.
+    /// </summary>
+    /// <param name="userId">Jellyfin user id.</param>
+    /// <returns>Strength per TMDB genre id, 1 for the strongest; empty when not known yet.</returns>
+    public IReadOnlyDictionary<int, double> TasteOf(Guid userId)
+    {
+        lock (_lock)
+        {
+            return Load(userId).Taste ?? new Dictionary<int, double>();
+        }
+    }
+
     // Jellyfin leaves provider ids and user data empty on queried items unless asked for.
     private static DtoOptions WithUserData() => new(false) { EnableUserData = true, Fields = new[] { ItemFields.ProviderIds } };
 

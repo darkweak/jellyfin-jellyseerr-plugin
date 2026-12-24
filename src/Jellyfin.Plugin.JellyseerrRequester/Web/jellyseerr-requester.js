@@ -3,7 +3,7 @@
  * Jellyseerr titles are added to search results by the server, so they work in every client
  * (requesting there = adding to favorites). In Jellyfin web, this script also adds a "Request"
  * button with a season picker to their detail pages, and rows to the home page: Downloads (progress,
- * Remove), Recommended for you, Trending and Popular.
+ * Remove), seasonal rows (Christmas, Halloween…), Recommended for you, Trending and Popular.
  * Works the same with Jellyseerr and Seerr (same API).
  */
 (function () {
@@ -64,6 +64,9 @@
         recommendations: null,
         recommendationsAt: 0,
         recommendationsPromise: null,
+        seasonal: null,
+        seasonalAt: 0,
+        seasonalPromise: null,
         // The open dialog's download panel: { mediaType, tmdbId, update(title) }.
         dialog: null,
         // Last live refresh of the Downloads row and of the title being looked at.
@@ -341,7 +344,7 @@
 
         if (state.configUserId !== userId) {
             // Someone else signed in: nothing of the previous user may show.
-            ['discover', 'downloads', 'recommendations'].forEach(function (list) {
+            ['discover', 'downloads', 'recommendations', 'seasonal'].forEach(function (list) {
                 state[list] = null;
                 state[list + 'Promise'] = null;
             });
@@ -706,6 +709,9 @@
                 if (config.configured && config.downloadsRow) {
                     ensureDownloadsRow(config);
                 }
+                if (config.configured && config.seasonalRows) {
+                    ensureSeasonalRows(config);
+                }
                 if (config.configured && config.recommendationsRow) {
                     ensureRecommendationsRow(config);
                 }
@@ -822,7 +828,7 @@
         });
     }
 
-    // Based on what the user watched and liked. Sits between the Downloads and Trending rows.
+    // Based on what the user watched and liked. Sits between the seasonal (or Downloads) and Trending rows.
     function ensureRecommendationsRow(config) {
         var container = homeSectionsContainer();
         if (!container || container.querySelector('.jsr-recommendations') || container.getAttribute('data-jsr-rec-loading')) {
@@ -839,6 +845,39 @@
             wrap.className = 'jsr-recommendations';
             wrap.appendChild(discoverSection({ list: 'recommendations', title: t('Recommended for you'), noLink: true }, items, config));
             target.insertBefore(wrap, target.querySelector('.jsr-discover'));
+        });
+    }
+
+    function loadSeasonal() {
+        return loadList('seasonal', DISCOVER_TTL, function (onError) {
+            return api('GET', 'Seasonal').catch(onError).then(function (rows) { return rows || []; });
+        });
+    }
+
+    // Rows for the time of year (Christmas movies in December…), when there are any. They sit above Recommended
+    // for you; their titles come from the server, already translated.
+    function ensureSeasonalRows(config) {
+        var container = homeSectionsContainer();
+        if (!container || container.querySelector('.jsr-seasonal') || container.getAttribute('data-jsr-season-loading')) {
+            return;
+        }
+        container.setAttribute('data-jsr-season-loading', '1');
+        loadSeasonal().then(function (rows) {
+            container.removeAttribute('data-jsr-season-loading');
+            var target = homeSectionsContainer();
+            if (!target || target.querySelector('.jsr-seasonal') || !isHomeRoute()) {
+                return;
+            }
+            var wrap = document.createElement('div');
+            wrap.className = 'jsr-seasonal';
+            rows.forEach(function (row) {
+                if (row.results && row.results.length) {
+                    wrap.appendChild(discoverSection({ list: row.list, title: row.title, noLink: true }, row.results, config));
+                }
+            });
+            if (wrap.childNodes.length) {
+                target.insertBefore(wrap, target.querySelector('.jsr-recommendations, .jsr-discover'));
+            }
         });
     }
 
@@ -997,7 +1036,7 @@
             if (!target || target.querySelector('.jsr-downloads') || !isHomeRoute() || !items.length) {
                 return;
             }
-            target.insertBefore(downloadsRow(items, config), target.querySelector('.jsr-recommendations, .jsr-discover'));
+            target.insertBefore(downloadsRow(items, config), target.querySelector('.jsr-seasonal, .jsr-recommendations, .jsr-discover'));
         });
     }
 
@@ -1231,6 +1270,7 @@
                     state.downloads = null;
                     state.discover = null;
                     state.recommendations = null;
+                    state.seasonal = null;
                     state.requestable = {};
                     onRemoved(res && res.message ? res.message : t('Removed.'));
                 }, function (err) {

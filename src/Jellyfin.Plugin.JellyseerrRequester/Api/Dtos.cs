@@ -49,6 +49,9 @@ public class ClientConfigDto
     /// <summary>Gets or sets a value indicating whether the Recommended for you row is added to the home page.</summary>
     public bool RecommendationsRow { get; set; }
 
+    /// <summary>Gets or sets a value indicating whether seasonal rows (Christmas, Halloween…) are added to the home page.</summary>
+    public bool SeasonalRows { get; set; }
+
     /// <summary>Gets or sets the age the user may request up to, when they're in child mode.</summary>
     public int? ChildMaxAge { get; set; }
 }
@@ -169,6 +172,19 @@ public class DiscoverResponseDto
 
     /// <summary>Gets the titles.</summary>
     public List<DiscoverItemDto> Results { get; } = new();
+}
+
+/// <summary>
+/// A seasonal home page row, e.g. Christmas movies and shows.
+/// </summary>
+public class SeasonalRowDto : DiscoverResponseDto
+{
+    /// <summary>Gets the row title, for the language of the current request.</summary>
+    public string? Title => TitleText?.ToString();
+
+    /// <summary>Gets or sets the row title, translated when read.</summary>
+    [JsonIgnore]
+    public Text? TitleText { get; set; }
 }
 
 /// <summary>
