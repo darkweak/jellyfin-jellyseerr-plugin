@@ -60,6 +60,8 @@ public static partial class Localizer
         // Seasonal rows.
         ["Movies and shows for Valentine's Day"] = "Films et séries pour la Saint-Valentin",
         ["Easter movies and shows"] = "Films et séries de Pâques",
+        ["Spring movies and shows"] = "Films et séries de printemps",
+        ["Summer movies and shows"] = "Films et séries d'été",
         ["Halloween movies and shows"] = "Films et séries d'Halloween",
         ["Christmas movies and shows"] = "Films et séries de Noël",
         ["New Year's Eve movies and shows"] = "Films et séries du Nouvel An",

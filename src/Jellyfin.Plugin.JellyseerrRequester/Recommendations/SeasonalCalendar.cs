@@ -24,11 +24,14 @@ public static class SeasonalCalendar
 
     /// <summary>
     /// Gets every seasonal row, in the order they're shown when more than one is on.
+    /// A holiday comes before the season it falls in, so it keeps its titles (a title is in one row only).
     /// </summary>
     public static IReadOnlyList<Season> All { get; } = new[]
     {
         new Season("valentine", "Movies and shows for Valentine's Day", new[] { "valentine's day", "romantic comedy" }, RomanceGenre, d => Between(d, 2, 1, 2, 14)),
         new Season("easter", "Easter movies and shows", new[] { "easter", "easter bunny" }, null, d => IsAroundEaster(d)),
+        new Season("spring", "Spring movies and shows", new[] { "spring", "springtime", "cherry blossom", "flower", "garden" }, null, d => Between(d, 3, 20, 6, 20)),
+        new Season("summer", "Summer movies and shows", new[] { "summer", "summer vacation", "summer camp", "beach" }, null, d => Between(d, 6, 21, 9, 22)),
         new Season("halloween", "Halloween movies and shows", new[] { "halloween" }, HorrorGenre, d => Between(d, 10, 1, 10, 31)),
         new Season("christmas", "Christmas movies and shows", new[] { "christmas", "santa claus" }, null, d => Between(d, 12, 1, 12, 31)),
         new Season("newyear", "New Year's Eve movies and shows", new[] { "new year's eve" }, null, d => Between(d, 12, 26, 12, 31) || Between(d, 1, 1, 1, 1))

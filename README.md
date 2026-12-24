@@ -124,13 +124,16 @@ At the right time of year, Jellyfin web's home page gets a row for the season, a
 |---|---|
 | Movies and shows for Valentine's Day | February 1 to 14 |
 | Easter movies and shows | The two weeks before Easter, to Easter Monday |
+| Spring movies and shows | March 20 to June 20 |
+| Summer movies and shows | June 21 to September 22 |
 | Halloween movies and shows | October |
 | Christmas movies and shows | December |
 | New Year's Eve movies and shows | December 26 to January 1 |
 
 They hold the most popular movies and shows with the matching TMDB keyword (*christmas*, *halloween*…), moved up
 when they match the genres the user watches and likes. Titles in the library get a check mark and open the library
-item; at least half of the row is kept for titles to request. Dates follow the Jellyfin server's clock. A row with
+item; at least half of the row is kept for titles to request. When a holiday falls in a season (Easter in spring),
+both rows are shown and a title is only in one of them, the holiday's. Dates follow the Jellyfin server's clock. A row with
 fewer than 6 titles isn't shown.
 
 ### 7. Recommended for you
@@ -246,7 +249,7 @@ Use **Test connection** again after changing the URL or key.
 | Offer 4K requests | Off. Adds the Standard / 4K choice; needs a 4K server in Jellyseerr |
 | Request button with season picker | On. Web only; restart Jellyfin after changing it |
 | Trending and Popular rows on the home page | On. Web only; restart Jellyfin after turning it on or off |
-| Seasonal rows on the home page | On. Christmas, Halloween, Valentine's Day, Easter and New Year's Eve, each in its season |
+| Seasonal rows on the home page | On. Christmas, Halloween, Valentine's Day, Easter, New Year's Eve, spring and summer, each in its season |
 | Titles per row | 20. Trending, Popular and seasonal rows |
 | Leave out titles that are already in the library | Off. When off, they show with a check mark and open the library item |
 | Downloads row on the home page | On. Web only; restart Jellyfin after turning it on or off. Users see their own requests unless they can view all requests in Jellyseerr |

@@ -3,7 +3,7 @@
  * Jellyseerr titles are added to search results by the server, so they work in every client
  * (requesting there = adding to favorites). In Jellyfin web, this script also adds a "Request"
  * button with a season picker to their detail pages, and rows to the home page: Downloads (progress,
- * Remove), seasonal rows (Christmas, Halloween…), Recommended for you, Trending and Popular.
+ * Remove), seasonal rows (Christmas, summer…), Recommended for you, Trending and Popular.
  * Works the same with Jellyseerr and Seerr (same API).
  */
 (function () {
