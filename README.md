@@ -5,7 +5,7 @@
 **Search Jellyseerr from inside Jellyfin, and request what's missing from any app, on any screen.**
 
 ![Jellyfin 12.x](https://img.shields.io/badge/Jellyfin-12.x-00a4dc?style=flat-square&logo=jellyfin&logoColor=white)
-![Version 1.6.0](https://img.shields.io/badge/version-1.6.0-4f46e5?style=flat-square)
+![Version 1.7.0](https://img.shields.io/badge/version-1.7.0-4f46e5?style=flat-square)
 ![Works with Jellyseerr, Overseerr and Seerr](https://img.shields.io/badge/works%20with-Jellyseerr%20%C2%B7%20Overseerr%20%C2%B7%20Seerr-4f46e5?style=flat-square)
 
 [What users get](#what-users-get) ·
@@ -173,8 +173,11 @@ Swiftfin, Android TV and the other native apps can't show the home page rows of 
 
 - **Their home page** gets a *Latest Jellyseerr* row (*Jellyseerr récents* in French) with the titles of every row,
   Downloads and the seasonal row first.
-- **The library** lists them all. Browsed by folder, it has one folder per row: *Downloads*, the seasonal rows,
-  *Recommended for you*, *Trending*, *Popular Movies* and *Popular TV Shows*, as each one is turned on in the settings.
+- **The library** lists them all. Browsed by folder, it has one folder per row: *Downloads*, *Recommended for you*,
+  *Trending*, *Popular Movies* and *Popular TV Shows*, as each one is turned on in the settings.
+- **Seasonal lists** are libraries of their own while they're on: *Christmas movies and shows* in December (*Films et
+  séries de Noël*), *Halloween movies and shows* in October, and so on (see [Seasonal rows](#6-seasonal-rows)). Each one
+  gets its own row on the apps' home page, above *Latest Jellyseerr*, and disappears when its season is over.
 - **Order**: the rows' order, best first, unless you pick a sort other than by name (year, rating, random).
 - **Titles already in the library** are the library items themselves, so they play.
 
@@ -208,7 +211,7 @@ hidden, since there's nothing to play yet.
 2. **Install the File Transformation plugin**, needed for the features in Jellyfin web. Under
    *Dashboard → Plugins → Repositories*, add `https://www.iamparadox.dev/jellyfin/plugins/manifest.json`, then install
    **File Transformation** from the catalog.
-3. **Get the zip** `jellyseerr-requester_1.6.0.0_jf12.zip` from the
+3. **Get the zip** `jellyseerr-requester_1.7.0.0_jf12.zip` from the
    [releases](https://github.com/darkweak/jellyfin-jellyseerr-plugin/releases) or `dist/`, or [build it](#build).
 
 4. **Stop Jellyfin.** Extract `Jellyfin.Plugin.JellyseerrRequester.dll` into
@@ -277,7 +280,7 @@ Use **Test connection** again after changing the URL or key.
 | Request button with season picker | On. Web only; restart Jellyfin after changing it |
 | Trending and Popular rows on the home page | On. Web only; restart Jellyfin after turning it on or off |
 | Seasonal rows on the home page | On. Christmas, Halloween, Valentine's Day, Easter, New Year's Eve, spring and summer, each in its season |
-| Jellyseerr library in the other apps | On. Swiftfin, Android TV… list a *Jellyseerr* library with a folder per row, and its titles on their home page |
+| Jellyseerr library in the other apps | On. Swiftfin, Android TV… list a *Jellyseerr* library with a folder per row, and its titles on their home page; each seasonal list is a library of its own while it's on |
 | Titles per row | 20. Trending, Popular and seasonal rows |
 | Leave out titles that are already in the library | Off. When off, they show with a check mark and open the library item |
 | Downloads row on the home page | On. Web only; restart Jellyfin after turning it on or off. Users see their own requests unless they can view all requests in Jellyseerr |

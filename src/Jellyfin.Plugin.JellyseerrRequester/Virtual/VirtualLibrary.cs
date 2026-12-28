@@ -27,6 +27,8 @@ namespace Jellyfin.Plugin.JellyseerrRequester.Virtual;
 /// Apps list it with the other libraries and put its titles on their home page ("Latest Jellyseerr"). It holds a
 /// folder for each row of Jellyfin web's home page: Downloads, the seasonal rows, Recommended for you, Trending,
 /// Popular Movies and Popular TV Shows; browsing it without folders lists their titles together, in that order.
+/// Seasonal lists (Christmas movies and shows…) are libraries of their own while they're on, so each gets its own row
+/// on the apps' home page.
 /// </summary>
 public class VirtualLibrary
 {
@@ -98,21 +100,20 @@ public class VirtualLibrary
     /// Gets the library as Jellyfin lists libraries.
     /// </summary>
     /// <returns>The library.</returns>
-    public BaseItemDto RootDto() => new()
-    {
-        Id = RootId.ToGuid(),
-        Name = "Jellyseerr",
-        SortName = "jellyseerr",
-        ServerId = _host.SystemId,
-        Type = BaseItemKind.CollectionFolder,
+    public BaseItemDto RootDto() => LibraryDto(RootId, "Jellyseerr");
 
-        // Movies and shows together, and apps put such libraries on their home page.
-        CollectionType = CollectionType.homevideos,
-        IsFolder = true,
-        ImageTags = new Dictionary<ImageType, string> { [ImageType.Primary] = ImageTag() },
-        PrimaryImageAspectRatio = 16.0 / 9.0,
-        UserData = EmptyUserData(RootId)
-    };
+    /// <summary>
+    /// Gets the seasonal lists of today (Christmas movies and shows…), each one a library of its own, so apps put it
+    /// on their home page. Empty outside these periods.
+    /// </summary>
+    /// <param name="principal">Current user.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The libraries.</returns>
+    public async Task<List<BaseItemDto>> SeasonalLibrariesAsync(ClaimsPrincipal principal, CancellationToken cancellationToken)
+    {
+        var rows = await SeasonalRowsAsync(principal, cancellationToken).ConfigureAwait(false);
+        return rows.Select(r => LibraryDto(new VirtualId(VirtualKind.Folder, r.Number), r.Title)).ToList();
+    }
 
     /// <summary>
     /// Gets the library or one of its folders.
@@ -130,7 +131,7 @@ public class VirtualLibrary
 
         var row = (await RowsAsync(principal, cancellationToken).ConfigureAwait(false)).FirstOrDefault(r => r.Number == id.TmdbId)
             ?? throw new JellyseerrException(404, Localizer.T("Not found."));
-        return FolderDto(row);
+        return IsSeasonal(row.Number) ? LibraryDto(id, row.Title) : FolderDto(row);
     }
 
     /// <summary>
@@ -149,12 +150,12 @@ public class VirtualLibrary
         var recursive = query.TryGetValue("recursive", out var r) && r is true;
         if (parent.TmdbId == Root && !recursive)
         {
-            var folders = rows.Select(FolderDto).ToList();
+            var folders = rows.Where(row => !IsSeasonal(row.Number)).Select(FolderDto).ToList();
             return Page(folders, query);
         }
 
         var entries = parent.TmdbId == Root
-            ? rows.SelectMany(row => row.Items)
+            ? rows.Where(row => !IsSeasonal(row.Number)).SelectMany(row => row.Items)
             : rows.FirstOrDefault(row => row.Number == parent.TmdbId)?.Items ?? Enumerable.Empty<DiscoverItemDto>();
         var items = await ToDtosAsync(principal, entries, cancellationToken).ConfigureAwait(false);
         return Page(Sort(Filter(items, query), query), query);
@@ -167,10 +168,14 @@ public class VirtualLibrary
     /// <param name="limit">How many.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The titles.</returns>
-    public async Task<List<BaseItemDto>> GetLatestAsync(ClaimsPrincipal principal, int limit, CancellationToken cancellationToken)
+    /// <param name="library">The Jellyseerr library, or a seasonal one.</param>
+    public async Task<List<BaseItemDto>> GetLatestAsync(ClaimsPrincipal principal, VirtualId library, int limit, CancellationToken cancellationToken)
     {
         var rows = await RowsAsync(principal, cancellationToken).ConfigureAwait(false);
-        var items = await ToDtosAsync(principal, rows.SelectMany(row => row.Items), cancellationToken).ConfigureAwait(false);
+        var entries = library.TmdbId == Root
+            ? rows.Where(row => !IsSeasonal(row.Number)).SelectMany(row => row.Items)
+            : rows.FirstOrDefault(row => row.Number == library.TmdbId)?.Items ?? new List<DiscoverItemDto>();
+        var items = await ToDtosAsync(principal, entries, cancellationToken).ConfigureAwait(false);
         return items.Take(limit).ToList();
     }
 
@@ -185,7 +190,7 @@ public class VirtualLibrary
     public async Task<byte[]?> GetImageAsync(ClaimsPrincipal principal, VirtualId id, int? width, CancellationToken cancellationToken)
     {
         var rows = await RowsAsync(principal, cancellationToken).ConfigureAwait(false);
-        var entries = id.TmdbId == Root ? rows.SelectMany(row => row.Items) : rows.FirstOrDefault(row => row.Number == id.TmdbId)?.Items ?? new List<DiscoverItemDto>();
+        var entries = id.TmdbId == Root ? rows.Where(row => !IsSeasonal(row.Number)).SelectMany(row => row.Items) : rows.FirstOrDefault(row => row.Number == id.TmdbId)?.Items ?? new List<DiscoverItemDto>();
         foreach (var entry in entries.Where(e => !e.InLibrary).Take(10))
         {
             var title = _service.PeekTitle(RequesterService.ToVirtualId(entry.MediaType, entry.TmdbId));
@@ -213,6 +218,48 @@ public class VirtualLibrary
 
     // The image changes with the rows: the tag says until when it's valid.
     private static string ImageTag() => "jsr-" + DateTime.UtcNow.ToString("yyyyMMddHH", CultureInfo.InvariantCulture);
+
+    // Seasonal lists are libraries of their own, not folders of the Jellyseerr library.
+    private static bool IsSeasonal(int number) => number >= SeasonalBase;
+
+    private BaseItemDto LibraryDto(VirtualId id, string name) => new()
+    {
+        Id = id.ToGuid(),
+        Name = name,
+        SortName = name,
+        ServerId = _host.SystemId,
+        Type = BaseItemKind.CollectionFolder,
+
+        // Movies and shows together, and apps put such libraries on their home page.
+        CollectionType = CollectionType.homevideos,
+        IsFolder = true,
+        ImageTags = new Dictionary<ImageType, string> { [ImageType.Primary] = ImageTag() },
+        PrimaryImageAspectRatio = 16.0 / 9.0,
+        UserData = EmptyUserData(id)
+    };
+
+    private async Task<List<Row>> SeasonalRowsAsync(ClaimsPrincipal principal, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var task = _service.SeasonalAsync(principal, cancellationToken);
+            if (await Task.WhenAny(task, Task.Delay(RowWait, cancellationToken)).ConfigureAwait(false) != task)
+            {
+                _logger.LogDebug("Jellyseerr Requester: seasonal rows took too long for the apps' libraries");
+                return new List<Row>();
+            }
+
+            return (await task.ConfigureAwait(false))
+                .Where(s => s.Results.Count > 0)
+                .Select(s => new Row(SeasonalBase + SeasonalCalendar.All.ToList().FindIndex(c => c.Key == s.List), s.Title ?? s.List, s.Results))
+                .ToList();
+        }
+        catch (Exception ex) when (ex is JellyseerrException or OperationCanceledException)
+        {
+            _logger.LogDebug("Jellyseerr Requester: no seasonal libraries: {Message}", ex.Message);
+            return new List<Row>();
+        }
+    }
 
     private BaseItemDto FolderDto(Row row) => new()
     {
@@ -264,11 +311,7 @@ public class VirtualLibrary
             loads.Add(Get(() => One(Downloads, "Downloads", _service.DownloadsAsync(principal, false, cancellationToken)), "downloads"));
         }
 
-        loads.Add(Get(
-            async () => (await _service.SeasonalAsync(principal, cancellationToken).ConfigureAwait(false))
-                .Select(s => new Row(SeasonalBase + SeasonalCalendar.All.ToList().FindIndex(c => c.Key == s.List), s.Title ?? s.List, s.Results))
-                .ToList(),
-            "seasonal rows"));
+        loads.Add(SeasonalRowsAsync(principal, cancellationToken));
         if (config.ShowRecommendationsRow)
         {
             loads.Add(Get(() => One(Recommended, "Recommended for you", _service.RecommendationsAsync(principal, cancellationToken)), "recommendations"));

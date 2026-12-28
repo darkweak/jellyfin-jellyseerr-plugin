@@ -125,7 +125,11 @@ public class VirtualItemFilter : IAsyncActionFilter
                 var executed = await next().ConfigureAwait(false);
                 if (executed.Result is ObjectResult { Value: QueryResult<BaseItemDto> views } viewsResult)
                 {
-                    viewsResult.Value = new QueryResult<BaseItemDto>(views.StartIndex, views.TotalRecordCount + 1, views.Items.Append(_library.RootDto()).ToList());
+                    // Seasonal lists first: apps show the libraries' rows in this order.
+                    var added = (await _library.SeasonalLibrariesAsync(context.HttpContext.User, context.HttpContext.RequestAborted).ConfigureAwait(false))
+                        .Append(_library.RootDto())
+                        .ToList();
+                    viewsResult.Value = new QueryResult<BaseItemDto>(views.StartIndex, views.TotalRecordCount + added.Count, views.Items.Concat(added).ToList());
                 }
 
                 return;
@@ -532,7 +536,7 @@ public class VirtualItemFilter : IAsyncActionFilter
             case "UserLibrary.GetLatestMedia":
             case "UserLibrary.GetLatestMediaLegacy":
                 var limit = context.ActionArguments.TryGetValue("limit", out var l) && l is int n && n > 0 ? Math.Min(n, 100) : 20;
-                return new OkObjectResult(await _library.GetLatestAsync(user, limit, ct).ConfigureAwait(false));
+                return new OkObjectResult(await _library.GetLatestAsync(user, id, limit, ct).ConfigureAwait(false));
 
             case "Items.GetItemUserData":
             case "Items.GetItemUserDataLegacy":
