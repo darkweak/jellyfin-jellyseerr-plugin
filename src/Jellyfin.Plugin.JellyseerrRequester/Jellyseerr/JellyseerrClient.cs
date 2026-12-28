@@ -90,11 +90,12 @@ public class JellyseerrClient
     /// <param name="query">Search query.</param>
     /// <param name="page">Result page (1-based).</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="language">Language of titles and overviews, e.g. "fr"; null for Jellyseerr's own.</param>
     /// <returns>Raw search response.</returns>
-    public Task<JsonNode?> SearchAsync(string query, int page, CancellationToken cancellationToken)
+    public Task<JsonNode?> SearchAsync(string query, int page, CancellationToken cancellationToken, string? language = null)
     {
         var path = string.Format(CultureInfo.InvariantCulture, "/api/v1/search?query={0}&page={1}", EncodeQuery(query), page);
-        return SendAsync(HttpMethod.Get, path, null, null, cancellationToken);
+        return SendAsync(HttpMethod.Get, WithLanguage(path, language), null, null, cancellationToken);
     }
 
     /// <summary>
@@ -103,11 +104,12 @@ public class JellyseerrClient
     /// <param name="list">"trending", "movies" (popular movies) or "tv" (popular shows).</param>
     /// <param name="page">Result page (1-based).</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="language">Language of titles and overviews, e.g. "fr"; null for Jellyseerr's own.</param>
     /// <returns>Raw discover response.</returns>
-    public Task<JsonNode?> DiscoverAsync(string list, int page, CancellationToken cancellationToken)
+    public Task<JsonNode?> DiscoverAsync(string list, int page, CancellationToken cancellationToken, string? language = null)
     {
         var path = string.Format(CultureInfo.InvariantCulture, "/api/v1/discover/{0}?page={1}", list, page);
-        return SendAsync(HttpMethod.Get, path, null, null, cancellationToken);
+        return SendAsync(HttpMethod.Get, WithLanguage(path, language), null, null, cancellationToken);
     }
 
     /// <summary>
@@ -118,11 +120,12 @@ public class JellyseerrClient
     /// <param name="id">TMDB keyword or genre id.</param>
     /// <param name="page">Result page (1-based).</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="language">Language of titles and overviews, e.g. "fr"; null for Jellyseerr's own.</param>
     /// <returns>Raw discover response.</returns>
-    public Task<JsonNode?> DiscoverFilteredAsync(string mediaType, string filter, int id, int page, CancellationToken cancellationToken)
+    public Task<JsonNode?> DiscoverFilteredAsync(string mediaType, string filter, int id, int page, CancellationToken cancellationToken, string? language = null)
     {
         var path = string.Format(CultureInfo.InvariantCulture, "/api/v1/discover/{0}?{1}={2}&page={3}", mediaType == "movie" ? "movies" : "tv", filter, id, page);
-        return SendAsync(HttpMethod.Get, path, null, null, cancellationToken);
+        return SendAsync(HttpMethod.Get, WithLanguage(path, language), null, null, cancellationToken);
     }
 
     /// <summary>
@@ -139,18 +142,20 @@ public class JellyseerrClient
     /// </summary>
     /// <param name="tmdbId">TMDB id.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="language">Language of titles and overviews, e.g. "fr"; null for Jellyseerr's own.</param>
     /// <returns>Raw TV details.</returns>
-    public Task<JsonNode?> GetTvAsync(int tmdbId, CancellationToken cancellationToken)
-        => SendAsync(HttpMethod.Get, "/api/v1/tv/" + tmdbId.ToString(CultureInfo.InvariantCulture), null, null, cancellationToken);
+    public Task<JsonNode?> GetTvAsync(int tmdbId, CancellationToken cancellationToken, string? language = null)
+        => SendAsync(HttpMethod.Get, WithLanguage("/api/v1/tv/" + tmdbId.ToString(CultureInfo.InvariantCulture), language), null, null, cancellationToken);
 
     /// <summary>
     /// Gets movie details.
     /// </summary>
     /// <param name="tmdbId">TMDB id.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="language">Language of titles and overviews, e.g. "fr"; null for Jellyseerr's own.</param>
     /// <returns>Raw movie details.</returns>
-    public Task<JsonNode?> GetMovieAsync(int tmdbId, CancellationToken cancellationToken)
-        => SendAsync(HttpMethod.Get, "/api/v1/movie/" + tmdbId.ToString(CultureInfo.InvariantCulture), null, null, cancellationToken);
+    public Task<JsonNode?> GetMovieAsync(int tmdbId, CancellationToken cancellationToken, string? language = null)
+        => SendAsync(HttpMethod.Get, WithLanguage("/api/v1/movie/" + tmdbId.ToString(CultureInfo.InvariantCulture), language), null, null, cancellationToken);
 
     /// <summary>
     /// Gets titles related to a movie or show (TMDB's lists, with their Jellyseerr status).
@@ -159,9 +164,10 @@ public class JellyseerrClient
     /// <param name="tmdbId">TMDB id.</param>
     /// <param name="list">"recommendations" or "similar".</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="language">Language of titles and overviews, e.g. "fr"; null for Jellyseerr's own.</param>
     /// <returns>Raw result list.</returns>
-    public Task<JsonNode?> GetRelatedAsync(string mediaType, int tmdbId, string list, CancellationToken cancellationToken)
-        => SendAsync(HttpMethod.Get, string.Format(CultureInfo.InvariantCulture, "/api/v1/{0}/{1}/{2}?page=1", mediaType, tmdbId, list), null, null, cancellationToken);
+    public Task<JsonNode?> GetRelatedAsync(string mediaType, int tmdbId, string list, CancellationToken cancellationToken, string? language = null)
+        => SendAsync(HttpMethod.Get, WithLanguage(string.Format(CultureInfo.InvariantCulture, "/api/v1/{0}/{1}/{2}?page=1", mediaType, tmdbId, list), language), null, null, cancellationToken);
 
     /// <summary>
     /// Creates a media request on behalf of a Jellyseerr user.
@@ -390,6 +396,10 @@ public class JellyseerrClient
             _userCacheLock.Release();
         }
     }
+
+    // Titles, overviews, genres and posters in a language (Jellyseerr passes it to TMDB).
+    private static string WithLanguage(string path, string? language)
+        => language is not null ? path + (path.Contains('?', StringComparison.Ordinal) ? "&" : "?") + "language=" + Uri.EscapeDataString(language) : path;
 
     private Task<JsonNode?> SendAsync(HttpMethod method, string path, JsonNode? body, int? actAsUserId, CancellationToken cancellationToken)
         => SendAsync(method, Config.JellyseerrUrl, Config.ApiKey, path, body, actAsUserId, cancellationToken);

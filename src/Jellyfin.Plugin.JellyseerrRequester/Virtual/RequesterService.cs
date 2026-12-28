@@ -59,7 +59,7 @@ public partial class RequesterService
     private readonly RecommendationService _recommendations;
     private readonly ILogger<RequesterService> _logger;
 
-    private readonly ConcurrentDictionary<string, (DateTime Expiry, Task<List<SearchItemDto>> Task)> _searchCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (DateTime Expiry, Task<SearchResults> Task)> _searchCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<VirtualId, CachedTitle> _titles = new();
     private readonly ConcurrentDictionary<VirtualId, (DateTime Expiry, Task<int?> Age)> _ageRatings = new();
     private readonly SemaphoreSlim _ratingLookups = new(6, 6);
@@ -69,7 +69,7 @@ public partial class RequesterService
     private Task _downloadSync = Task.CompletedTask;
     private readonly ConcurrentDictionary<string, (DateTime Expiry, Task<DiscoverResponseDto> Task)> _discoverCache = new();
     private readonly ConcurrentDictionary<string, (DateTime Expiry, Task<DiscoverResponseDto> Task)> _downloadsCache = new();
-    private readonly ConcurrentDictionary<Guid, (DateTime Expiry, (DateTime CalculatedAt, int Max, bool HideInLibrary, int? ChildMaxAge, bool BlockUnrated, string Country) For, DiscoverResponseDto Row)> _recommendationRows = new();
+    private readonly ConcurrentDictionary<Guid, (DateTime Expiry, (DateTime CalculatedAt, int Max, bool HideInLibrary, int? ChildMaxAge, bool BlockUnrated, string Country, string? Language) For, DiscoverResponseDto Row)> _recommendationRows = new();
 
     /// <summary>
     /// Initializes a new instance of the <see cref="RequesterService"/> class.
@@ -96,89 +96,15 @@ public partial class RequesterService
 
     // ------------------------------------------------------------------ search
 
-    /// <summary>
-    /// Searches Jellyseerr. Results are cached briefly and concurrent identical searches share one call,
-    /// because clients fire one search per item type for every keystroke.
-    /// </summary>
-    /// <param name="query">Query.</param>
-    /// <returns>Movies and shows, filtered by the configured availability rules.</returns>
-    public Task<List<SearchItemDto>> SearchAsync(string query)
+    private void CacheListedTitle(SearchItemDto item, string? language)
     {
-        query = query.Trim();
-        var now = DateTime.UtcNow;
-        if (_searchCache.TryGetValue(query, out var cached) && cached.Expiry > now && !cached.Task.IsFaulted)
-        {
-            return cached.Task;
-        }
-
-        var task = SearchUncachedAsync(query);
-        _searchCache[query] = (now + SearchCacheDuration, task);
-
-        if (_searchCache.Count > 500)
-        {
-            foreach (var key in _searchCache.Where(kv => kv.Value.Expiry < now).Select(kv => kv.Key).ToList())
-            {
-                _searchCache.TryRemove(key, out _);
-            }
-        }
-
-        return task;
-    }
-
-    private async Task<List<SearchItemDto>> SearchUncachedAsync(string query)
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var first = await _client.SearchAsync(query, 1, cts.Token).ConfigureAwait(false);
-
-        // Enough pages for the configured number of movies and of shows; later pages are fetched together.
-        var wanted = Math.Clamp(((Math.Clamp(Config.MaxResults, 1, 100) + 9) / 10) + 1, 1, MaxSearchPages);
-        var totalPages = first?["totalPages"]?.GetValue<int>() ?? 1;
-        var pages = new List<System.Text.Json.Nodes.JsonNode?> { first };
-        if (totalPages > 1 && wanted > 1)
-        {
-            var more = Enumerable.Range(2, Math.Min(wanted, totalPages) - 1).Select(async page =>
-            {
-                try
-                {
-                    return await _client.SearchAsync(query, page, cts.Token).ConfigureAwait(false);
-                }
-                catch (JellyseerrException ex)
-                {
-                    _logger.LogDebug("Jellyseerr Requester: search page {Page} failed: {Message}", page, ex.Message);
-                    return null;
-                }
-            });
-            pages.AddRange(await Task.WhenAll(more).ConfigureAwait(false));
-        }
-
-        var hideAvailable = Config.HideAvailable;
-        var results = new List<SearchItemDto>();
-        var seen = new HashSet<VirtualId>();
-        foreach (var node in pages.SelectMany(p => p?["results"]?.AsArray() ?? new System.Text.Json.Nodes.JsonArray()))
-        {
-            var item = JellyseerrMapper.ToSearchItem(node);
-            if (item is null || item.Id <= 0
-                || !seen.Add(ToVirtualId(item))
-                || item.Status == (int)MediaStatus.Blacklisted
-                || (hideAvailable && item.Status == (int)MediaStatus.Available)
-                || FindInLibrary(item) is not null)
-            {
-                continue;
-            }
-
-            results.Add(item);
-            CacheListedTitle(item);
-        }
-
-        return results;
-    }
-
-    private void CacheListedTitle(SearchItemDto item)
-    {
+        // Details fetched in another language are dropped: their texts would be mixed with this one's.
         _titles.AddOrUpdate(
             ToVirtualId(item),
-            _ => new CachedTitle(item, null, false),
-            (_, existing) => existing with { Item = MergeSearch(existing.Item, item) });
+            _ => new CachedTitle(item, null, false) { Language = language },
+            (_, existing) => existing.Language == language
+                ? existing with { Item = MergeSearch(existing.Item, item) }
+                : new CachedTitle(item, null, false) { Language = language });
     }
 
     /// <summary>
@@ -242,17 +168,19 @@ public partial class RequesterService
         }
 
         var now = DateTime.UtcNow;
-        if (_discoverCache.TryGetValue(list, out var cached) && cached.Expiry > now && !cached.Task.IsFaulted)
+        var language = Localizer.ContentLanguage;
+        var key = list + "|" + language;
+        if (_discoverCache.TryGetValue(key, out var cached) && cached.Expiry > now && !cached.Task.IsFaulted)
         {
             return cached.Task;
         }
 
-        var task = DiscoverUncachedAsync(list);
-        _discoverCache[list] = (now + DiscoverCacheDuration, task);
+        var task = DiscoverUncachedAsync(list, language);
+        _discoverCache[key] = (now + DiscoverCacheDuration, task);
         return task;
     }
 
-    private async Task<DiscoverResponseDto> DiscoverUncachedAsync(string list)
+    private async Task<DiscoverResponseDto> DiscoverUncachedAsync(string list, string? language)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var max = Math.Clamp(Config.DiscoverItemCount, 1, 60);
@@ -264,7 +192,7 @@ public partial class RequesterService
         // 20 titles per page; read a few pages when titles are left out.
         for (var page = 1; page <= 3 && dto.Results.Count < max; page++)
         {
-            var raw = await _client.DiscoverAsync(list, page, cts.Token).ConfigureAwait(false);
+            var raw = await _client.DiscoverAsync(list, page, cts.Token, language).ConfigureAwait(false);
             foreach (var node in raw?["results"]?.AsArray() ?? new System.Text.Json.Nodes.JsonArray())
             {
                 // Trending also lists people; ToSearchItem skips them.
@@ -280,7 +208,7 @@ public partial class RequesterService
                     continue;
                 }
 
-                CacheListedTitle(item);
+                CacheListedTitle(item, language);
                 dto.Results.Add(ToDiscoverItem(item, null, libraryId));
                 if (dto.Results.Count >= max)
                 {
@@ -339,7 +267,7 @@ public partial class RequesterService
         var isChild = ChildMaxAgeFor(principal) is not null;
 
         // Settings are part of the key, so a change (a new age limit above all) applies at once.
-        var basis = (calculatedAt, max, hideInLibrary, ChildMaxAgeFor(principal), Config.ChildBlockUnrated, Config.RatingCountry);
+        var basis = (calculatedAt, max, hideInLibrary, ChildMaxAgeFor(principal), Config.ChildBlockUnrated, Config.RatingCountry, Localizer.ContentLanguage);
         if (_recommendationRows.TryGetValue(userId, out var cached) && cached.Expiry > DateTime.UtcNow && cached.For == basis)
         {
             return cached.Row;
@@ -598,7 +526,9 @@ public partial class RequesterService
 
     private async Task<CachedTitle> GetTitleAsync(VirtualId id, TimeSpan cacheDuration, CancellationToken cancellationToken)
     {
-        if (_titles.TryGetValue(id, out var cached) && cached.Detailed && cached.FetchedAt + cacheDuration > DateTime.UtcNow)
+        // Title, overview, genres and seasons in the user's language.
+        var language = Localizer.ContentLanguage;
+        if (_titles.TryGetValue(id, out var cached) && cached.Detailed && cached.Language == language && cached.FetchedAt + cacheDuration > DateTime.UtcNow)
         {
             return cached;
         }
@@ -606,7 +536,7 @@ public partial class RequesterService
         CachedTitle title;
         if (id.Kind == VirtualKind.Movie)
         {
-            var raw = await _client.GetMovieAsync(id.TmdbId, cancellationToken).ConfigureAwait(false);
+            var raw = await _client.GetMovieAsync(id.TmdbId, cancellationToken, language).ConfigureAwait(false);
             var item = JellyseerrMapper.ToSearchItem(raw, "movie") ?? throw new JellyseerrException(404, Localizer.T("Movie not found."));
             SetAgeRating(item, raw, true);
             if (item.Status == (int)MediaStatus.Processing && item.Download is { Items: 0 } && FindInLibrary(item) is not null)
@@ -616,11 +546,11 @@ public partial class RequesterService
                 item.Download = null;
             }
 
-            title = new CachedTitle(item, null, true);
+            title = new CachedTitle(item, null, true) { Language = language };
         }
         else
         {
-            var raw = await _client.GetTvAsync(id.TmdbId, cancellationToken).ConfigureAwait(false);
+            var raw = await _client.GetTvAsync(id.TmdbId, cancellationToken, language).ConfigureAwait(false);
             var item = JellyseerrMapper.ToSearchItem(raw, "tv") ?? throw new JellyseerrException(404, Localizer.T("Series not found."));
             var tv = JellyseerrMapper.BuildTvDetails(id.TmdbId, raw);
             SetAgeRating(item, raw, false);
@@ -634,7 +564,7 @@ public partial class RequesterService
                 item.Download = null;
             }
 
-            title = new CachedTitle(item, tv, true);
+            title = new CachedTitle(item, tv, true) { Language = language };
         }
 
         _titles[id] = title;
@@ -1228,7 +1158,7 @@ public partial class RequesterService
             await SyncDownloads().ConfigureAwait(false);
         }
 
-        var key = actAs?.ToString(CultureInfo.InvariantCulture) ?? "owner";
+        var key = (actAs?.ToString(CultureInfo.InvariantCulture) ?? "owner") + "|" + Localizer.ContentLanguage;
         var now = DateTime.UtcNow;
         if (_downloadsCache.TryGetValue(key, out var cached) && cached.Expiry > now && !cached.Task.IsFaulted
             && !(live && IsBeforeLastSync(cached.Expiry - FreshFor)))
@@ -1596,6 +1526,9 @@ public partial class RequesterService
     {
         /// <summary>Gets the fetch time.</summary>
         public DateTime FetchedAt { get; init; } = DateTime.UtcNow;
+
+        /// <summary>Gets the language the texts were fetched in; null for Jellyseerr's own.</summary>
+        public string? Language { get; init; }
     }
 }
 

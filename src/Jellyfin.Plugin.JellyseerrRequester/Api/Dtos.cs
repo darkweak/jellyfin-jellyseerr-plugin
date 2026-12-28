@@ -216,6 +216,9 @@ public class SearchItemDto
     /// <summary>Gets or sets the TMDB backdrop path.</summary>
     public string? BackdropPath { get; set; }
 
+    /// <summary>Gets or sets the title in its original language.</summary>
+    public string? OriginalTitle { get; set; }
+
     /// <summary>Gets or sets the tagline (details only).</summary>
     public string? Tagline { get; set; }
 

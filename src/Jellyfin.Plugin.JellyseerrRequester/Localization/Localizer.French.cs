@@ -56,6 +56,12 @@ public static partial class Localizer
         ["Because you liked {0}"] = "Parce que vous avez aimé {0}",
         ["Because you watched {0}"] = "Parce que vous avez regardé {0}",
         ["Popular right now"] = "Populaire en ce moment",
+        ["Downloads"] = "Téléchargements",
+        ["Recommended for you"] = "Recommandé pour vous",
+        ["Trending"] = "Tendances",
+        ["Popular Movies"] = "Films populaires",
+        ["Popular TV Shows"] = "Séries populaires",
+        ["Not found."] = "Introuvable.",
 
         // Seasonal rows.
         ["Movies and shows for Valentine's Day"] = "Films et séries pour la Saint-Valentin",

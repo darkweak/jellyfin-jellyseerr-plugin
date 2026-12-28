@@ -86,6 +86,12 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool ShowSeasonalRows { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets a value indicating whether apps other than Jellyfin web (Swiftfin, Android TV…) list a
+    /// "Jellyseerr" library with the home page rows as folders, and its titles on their home page.
+    /// </summary>
+    public bool ShowLibraryInApps { get; set; } = true;
+
+    /// <summary>
     /// Gets or sets the number of titles per home page row (discover and seasonal rows).
     /// </summary>
     public int DiscoverItemCount { get; set; } = 20;

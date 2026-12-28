@@ -15,7 +15,10 @@ public enum VirtualKind : short
     Series = 2,
 
     /// <summary>A season of a TV series.</summary>
-    Season = 3
+    Season = 3,
+
+    /// <summary>The Jellyseerr library for apps, or one of its folders (the TMDB id part numbers it).</summary>
+    Folder = 4
 }
 
 /// <summary>
@@ -71,7 +74,7 @@ public readonly record struct VirtualId(VirtualKind Kind, int TmdbId, int Season
         }
 
         var kind = (VirtualKind)BinaryPrimitives.ReadInt16LittleEndian(bytes.Slice(4));
-        if (kind is not (VirtualKind.Movie or VirtualKind.Series or VirtualKind.Season))
+        if (kind is not (VirtualKind.Movie or VirtualKind.Series or VirtualKind.Season or VirtualKind.Folder))
         {
             return false;
         }

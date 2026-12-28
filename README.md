@@ -5,7 +5,7 @@
 **Search Jellyseerr from inside Jellyfin, and request what's missing from any app, on any screen.**
 
 ![Jellyfin 12.x](https://img.shields.io/badge/Jellyfin-12.x-00a4dc?style=flat-square&logo=jellyfin&logoColor=white)
-![Version 1.5.0](https://img.shields.io/badge/version-1.5.0-4f46e5?style=flat-square)
+![Version 1.6.0](https://img.shields.io/badge/version-1.6.0-4f46e5?style=flat-square)
 ![Works with Jellyseerr, Overseerr and Seerr](https://img.shields.io/badge/works%20with-Jellyseerr%20%C2%B7%20Overseerr%20%C2%B7%20Seerr-4f46e5?style=flat-square)
 
 [What users get](#what-users-get) ·
@@ -48,6 +48,18 @@ Apple TV, Android TV, iOS and Android.
 Library results come first. Matching Jellyseerr titles that aren't in the library yet follow in the usual
 **Movies** and **Shows** rows. Their detail pages have the poster, backdrop, year, rating, genres and runtime,
 and the overview starts with *"Not in your library, available to request"*.
+
+Search finds a title even when it isn't typed the way TMDB has it:
+
+| Typed | Found |
+|---|---|
+| A typo: `inceptoin`, `harry poter` | *Inception*, *Harry Potter* |
+| The year after the title: `dune 2021`, `Dune (2021)` | The 2021 *Dune*, not the 1984 one |
+| Without accents or punctuation: `amelie`, `spiderman` | *Amélie*, *Spider-Man* |
+| Another language's title: `Le Voyage de Chihiro` | *Spirited Away*, from the library, even when Jellyfin knows it only by its English name |
+
+Other spellings are only tried when nothing looks like what was typed, so most searches still make a single call
+to Jellyseerr.
 
 ### 2. Request with the heart
 Every Jellyfin app already has a favorite button, Swiftfin on Apple TV included, so that's the request button.
@@ -155,11 +167,26 @@ It works in every app that shows the section, and on the pages of titles that ar
   <img src="docs/more-like-this.jpg" width="860" alt="The More Like This row of a movie: one title from the library, and five others with their status: Request, Downloading, Requested and Queued.">
 </p>
 
-### 9. In English and in French
+### 9. A Jellyseerr library in the other apps
+Swiftfin, Android TV and the other native apps can't show the home page rows of Jellyfin web. They get a
+**Jellyseerr** library instead, next to the others:
+
+- **Their home page** gets a *Latest Jellyseerr* row (*Jellyseerr récents* in French) with the titles of every row,
+  Downloads and the seasonal row first.
+- **The library** lists them all. Browsed by folder, it has one folder per row: *Downloads*, the seasonal rows,
+  *Recommended for you*, *Trending*, *Popular Movies* and *Popular TV Shows*, as each one is turned on in the settings.
+- **Order**: the rows' order, best first, unless you pick a sort other than by name (year, rating, random).
+- **Titles already in the library** are the library items themselves, so they play.
+
+Jellyfin web and the apps built on it (desktop app, Android app) don't list it: they have the rows. It can be turned off
+with *Add a Jellyseerr library to the other apps*.
+
+### 10. In English and in French
 Everything the plugin shows is in French for people who use Jellyfin in French: web, posters, title pages, messages and
 the settings page. In Jellyfin web it follows the display language; in other apps, the language the app asks for, or the
-server's (*Dashboard → General*) when it doesn't say. Other languages get English. Titles and descriptions come from
-Jellyseerr, in the language set there.
+server's (*Dashboard → General*) when it doesn't say. Other languages get English. Titles, descriptions, genres and
+posters of Jellyseerr titles come from TMDB in the user's language, whatever it is (German, Spanish…), when TMDB has
+them; otherwise TMDB gives them in English.
 
 <p align="center">
   <img src="docs/home-fr.jpg" width="860" alt="The same home page in French: Téléchargements, Pas encore disponible, Importation, Recommandé pour vous, Parce que vous avez aimé Sintel.">
@@ -181,7 +208,7 @@ hidden, since there's nothing to play yet.
 2. **Install the File Transformation plugin**, needed for the features in Jellyfin web. Under
    *Dashboard → Plugins → Repositories*, add `https://www.iamparadox.dev/jellyfin/plugins/manifest.json`, then install
    **File Transformation** from the catalog.
-3. **Get the zip** `jellyseerr-requester_1.5.0.0_jf12.zip` from the
+3. **Get the zip** `jellyseerr-requester_1.6.0.0_jf12.zip` from the
    [releases](https://github.com/darkweak/jellyfin-jellyseerr-plugin/releases) or `dist/`, or [build it](#build).
 
 4. **Stop Jellyfin.** Extract `Jellyfin.Plugin.JellyseerrRequester.dll` into
@@ -250,6 +277,7 @@ Use **Test connection** again after changing the URL or key.
 | Request button with season picker | On. Web only; restart Jellyfin after changing it |
 | Trending and Popular rows on the home page | On. Web only; restart Jellyfin after turning it on or off |
 | Seasonal rows on the home page | On. Christmas, Halloween, Valentine's Day, Easter, New Year's Eve, spring and summer, each in its season |
+| Jellyseerr library in the other apps | On. Swiftfin, Android TV… list a *Jellyseerr* library with a folder per row, and its titles on their home page |
 | Titles per row | 20. Trending, Popular and seasonal rows |
 | Leave out titles that are already in the library | Off. When off, they show with a check mark and open the library item |
 | Downloads row on the home page | On. Web only; restart Jellyfin after turning it on or off. Users see their own requests unless they can view all requests in Jellyseerr |
@@ -314,8 +342,9 @@ Unlinked users still see the titles. The overview tells them to ask an admin, an
 | Client | Titles in search | How to request |
 |---|:---:|---|
 | Jellyfin web, desktop apps | ✅ + home page rows | Heart, or the **Request** button and season picker |
-| Swiftfin (Apple TV, iOS) | ✅ | Heart |
-| Android TV, Android, Jellyfin iOS app | ✅ | Heart |
+| Swiftfin (Apple TV, iOS) | ✅ + Jellyseerr library | Heart |
+| Android TV | ✅ + Jellyseerr library | Heart |
+| Android, Jellyfin iOS app | ✅ | Heart |
 | Infuse | ❌ | Infuse searches its own copy of your library instead of asking the server |
 
 Pressing **Play** on a title that isn't in the library shows a "no media" error in native apps, because there's
@@ -331,6 +360,13 @@ nothing to play yet. Jellyfin web hides those buttons.
 2. Run **Test connection** on the settings page.
 3. Search *Dashboard → Logs* for `Jellyseerr Requester`.
 4. Results only appear in *Movies* and *Shows* searches, for queries of at least 2 characters.
+5. A title that's already in the library isn't listed again as a Jellyseerr title. When Jellyfin's own search misses it
+   (it knows the title by another name), the library item is added to the results, except in a search inside one library.
+6. Titles Jellyseerr says are available are hidden while *Leave out titles that are already fully available* is on. If
+   Jellyfin has one without its TMDB id, searching it by another name than Jellyfin's finds nothing: give it its TMDB
+   id in Jellyfin (*Identify*), or untick the setting.
+7. When Jellyseerr takes more than 6 seconds, the log says `search took longer than 6s`: the results show up when you
+   search again a moment later.
 
 </details>
 
@@ -379,6 +415,22 @@ found. The lists are cached for 10 minutes on the server.
 Reload the page, bypassing the browser cache. If every title says *Popular right now*, the user hasn't watched or liked a
 title that has a TMDB id in Jellyfin. Search the Jellyfin log for `recommendations for`: it says how many titles were
 used, and how many were found.
+
+</details>
+
+<details>
+<summary><b>Swiftfin: endless loading when going back to a movie or an episode</b></summary>
+<br>
+
+That's a bug in Swiftfin's default player (MPV), not in the plugin, which doesn't handle playback: Jellyfin streams the
+video itself. After a long pause, or when the Apple TV or iPhone went to sleep, MPV doesn't download again the part of
+the video that was cut off, and waits for it forever. It's reported as
+[Swiftfin #2481](https://github.com/jellyfin/Swiftfin/issues/2481). Until it's fixed:
+
+- Go back and press Play again, or close Swiftfin completely and reopen it.
+- In Swiftfin, choose Apple's player instead of MPV: *Settings → Video Player → Player → AVPlayer*.
+- Behind a reverse proxy, raise its timeouts: Caddy's `write_idle`, nginx's `send_timeout`, HAProxy's `timeout client`
+  and `timeout server`. They cut a paused download after 30 to 60 seconds by default.
 
 </details>
 
@@ -450,7 +502,10 @@ src/Jellyfin.Plugin.JellyseerrRequester/
   Jellyseerr/                              Jellyseerr REST client and JSON mapping
   Jellyseerr/DownloadAnalyzer.cs           download progress and stuck-download detection
   Virtual/VirtualItemFilter.cs             hooks Jellyfin's API (search, details, images, favorites…)
-  Virtual/RequesterService.cs              search and title caches, user linking, requests, item DTOs
+  Virtual/RequesterService.cs              title caches, user linking, requests, item DTOs
+  Virtual/RequesterService.Search.cs       search: pages, the year, other spellings, library matches
+  Virtual/SearchMatcher.cs                 accents, typos and years in search queries
+  Virtual/VirtualLibrary.cs                the Jellyseerr library for Swiftfin and the other apps
   Virtual/PosterRenderer.cs                TMDB artwork and status badges
   Virtual/PosterBadge.cs                   which badge a title gets
   Recommendations/                         per-user recommendations: when to recalculate, ranking, storage

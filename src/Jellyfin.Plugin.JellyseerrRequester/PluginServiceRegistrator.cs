@@ -25,6 +25,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<RecommendationService>());
         serviceCollection.AddSingleton<RequesterService>();
         serviceCollection.AddSingleton<PosterRenderer>();
+        serviceCollection.AddSingleton<VirtualLibrary>();
         serviceCollection.AddScoped<VirtualItemFilter>();
         serviceCollection.Configure<MvcOptions>(options => options.Filters.AddService<VirtualItemFilter>());
         serviceCollection.AddHostedService<WebInjectionService>();

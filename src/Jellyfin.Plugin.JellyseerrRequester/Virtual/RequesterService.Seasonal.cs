@@ -86,21 +86,23 @@ public partial class RequesterService
         return rows;
     }
 
-    // The season's popular titles, the same for everyone; cached like the discover rows.
+    // The season's popular titles, the same for everyone who uses the same language; cached like the discover rows.
     private Task<List<SeasonalTitle>> SeasonTitlesAsync(Season season)
     {
         var now = DateTime.UtcNow;
-        if (_seasonCache.TryGetValue(season.Key, out var cached) && cached.Expiry > now && !cached.Titles.IsFaulted)
+        var language = Localizer.ContentLanguage;
+        var key = season.Key + "|" + language;
+        if (_seasonCache.TryGetValue(key, out var cached) && cached.Expiry > now && !cached.Titles.IsFaulted)
         {
             return cached.Titles;
         }
 
-        var task = SeasonTitlesUncachedAsync(season);
-        _seasonCache[season.Key] = (now + DiscoverCacheDuration, task);
+        var task = SeasonTitlesUncachedAsync(season, language);
+        _seasonCache[key] = (now + DiscoverCacheDuration, task);
         return task;
     }
 
-    private async Task<List<SeasonalTitle>> SeasonTitlesUncachedAsync(Season season)
+    private async Task<List<SeasonalTitle>> SeasonTitlesUncachedAsync(Season season, string? language)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var keywordIds = await Task.WhenAll(season.Keywords.Select(k => KeywordIdAsync(k, cts.Token))).ConfigureAwait(false);
@@ -147,7 +149,7 @@ public partial class RequesterService
                 continue;
             }
 
-            CacheListedTitle(item);
+            CacheListedTitle(item, language);
             titles.Add(new SeasonalTitle(ToDiscoverItem(item, null, FindInLibrary(item)), item.GenreIds));
         }
 
@@ -158,7 +160,7 @@ public partial class RequesterService
         {
             try
             {
-                var raw = await _client.DiscoverFilteredAsync(source.MediaType, source.Filter, source.Id, page, cts.Token).ConfigureAwait(false);
+                var raw = await _client.DiscoverFilteredAsync(source.MediaType, source.Filter, source.Id, page, cts.Token, language).ConfigureAwait(false);
                 return (raw?["results"] as JsonArray ?? new JsonArray())
                     .Select(n => JellyseerrMapper.ToSearchItem(n, source.MediaType))
                     .OfType<SearchItemDto>()

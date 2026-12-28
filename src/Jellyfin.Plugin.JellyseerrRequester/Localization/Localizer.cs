@@ -59,6 +59,36 @@ public static partial class Localizer
     }
 
     /// <summary>
+    /// Gets the language titles and overviews are asked from Jellyseerr (TMDB) in, for the current request: the
+    /// language Jellyfin web is displayed in, then the app's Accept-Language, then the server's display language.
+    /// Any language, not only those the plugin is translated to, e.g. "de" or "pt-BR". Null outside of requests,
+    /// so Jellyseerr uses its own.
+    /// </summary>
+    public static string? ContentLanguage
+    {
+        get
+        {
+            try
+            {
+                if (Accessor.HttpContext?.Request is not { } request)
+                {
+                    return null;
+                }
+
+                return LanguageCode(request.Cookies[LanguageCookie])
+                    ?? (StringWithQualityHeaderValue.TryParseList(request.Headers.AcceptLanguage, out var accepted)
+                        ? accepted.Where(a => a.Quality is not 0).OrderByDescending(a => a.Quality ?? 1).Select(a => LanguageCode(a.Value.Value)).FirstOrDefault(l => l is not null)
+                        : null)
+                    ?? LanguageCode(ServerLanguage());
+            }
+            catch (ObjectDisposedException)
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>
     /// Translates a text to the language of the current request.
     /// </summary>
     /// <param name="english">English text, with {0} placeholders.</param>
@@ -101,6 +131,19 @@ public static partial class Localizer
         var code = (language ?? string.Empty).Split('-', '_')[0].Trim();
         return code.Equals(English, StringComparison.OrdinalIgnoreCase) ? English
             : Tables.Keys.FirstOrDefault(l => l.Equals(code, StringComparison.OrdinalIgnoreCase));
+    }
+
+    // "fr" -> "fr", "pt_br" -> "pt-BR"; null for anything else ("*", empty, garbage).
+    private static string? LanguageCode(string? language)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(language?.Trim() ?? string.Empty, "^([A-Za-z]{2,3})(?:[-_]([A-Za-z]{2}))?$");
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        var code = match.Groups[1].Value.ToLowerInvariant();
+        return match.Groups[2].Success ? code + "-" + match.Groups[2].Value.ToUpperInvariant() : code;
     }
 
     private static CultureInfo Culture(string language)

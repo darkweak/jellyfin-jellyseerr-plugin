@@ -36,6 +36,7 @@ public static class JellyseerrMapper
             Id = node["id"]?.GetValue<int>() ?? 0,
             MediaType = mediaType,
             Title = node[isMovie ? "title" : "name"]?.GetValue<string>() ?? string.Empty,
+            OriginalTitle = node[isMovie ? "originalTitle" : "originalName"]?.GetValue<string>(),
             Year = date is { Length: >= 4 } ? date[..4] : null,
             ReleaseDate = string.IsNullOrEmpty(date) ? null : date,
             Overview = node["overview"]?.GetValue<string>(),

@@ -270,6 +270,13 @@
                         </label>
                         <div class="fieldDescription checkboxFieldDescription">Christmas movies and shows in December, Halloween in October, Valentine's Day in early February, Easter in the two weeks before it, New Year's Eve from December 26, spring from March 20 and summer from June 21. The most popular titles for the season, ordered for each user from the genres they watch and like. On the Jellyfin server's date.</div>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label>
+                            <input is="emby-checkbox" type="checkbox" id="ShowLibraryInApps" />
+                            <span>Add a Jellyseerr library to the other apps</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">Swiftfin, Android TV and other apps can't show the rows above. They get a Jellyseerr library instead, with a folder for each row, and its titles on their home page. Jellyfin web doesn't list it.</div>
+                    </div>
                     <div id="discoverOptions" class="jsr-group">
                         <div class="inputContainer">
                             <input is="emby-input" type="number" id="DiscoverItemCount" min="1" max="60" label="Titles per row" />
@@ -301,7 +308,7 @@
             var pluginId = '980e2692-ff98-45ad-9eb2-0df748ceb82e';
             var page = document.querySelector('#JellyseerrRequesterConfigPage');
             var textFields = ['JellyseerrUrl', 'ApiKey', 'PublicJellyseerrUrl', 'ChildJellyfinTags', 'ChildArrTags'];
-            var boolFields = ['InjectIntoSearch', 'InjectIntoSimilar', 'HideAvailable', 'BadgePosters', 'ShowHintInOverview', 'InjectClientScript', 'AllowUnlinkedUsers', 'Enable4K', 'ShowDiscoverRows', 'DiscoverHideInLibrary', 'ShowDownloadsRow', 'ChildBlockUnrated', 'ShowRecommendationsRow', 'RecommendationsHideInLibrary', 'ShowSeasonalRows'];
+            var boolFields = ['InjectIntoSearch', 'InjectIntoSimilar', 'HideAvailable', 'BadgePosters', 'ShowHintInOverview', 'InjectClientScript', 'AllowUnlinkedUsers', 'Enable4K', 'ShowDiscoverRows', 'DiscoverHideInLibrary', 'ShowDownloadsRow', 'ChildBlockUnrated', 'ShowRecommendationsRow', 'RecommendationsHideInLibrary', 'ShowSeasonalRows', 'ShowLibraryInApps'];
             var recommendationsOptionIds = ['RecommendationsEvery', 'RecommendationsTvUnit', 'RecommendationsItemCount', 'RecommendationsHideInLibrary'];
             var discoverOptionIds = ['DiscoverItemCount', 'DiscoverHideInLibrary'];
             var searchOptionIds = ['MaxResults', 'HideAvailable', 'BadgePosters', 'ShowHintInOverview'];
@@ -387,6 +394,8 @@
                 "Add Trending, Popular Movies and Popular TV Shows rows to the home page": "Ajouter les lignes Tendances, Films populaires et Séries populaires à la page d'accueil",
                 "Rows come from Jellyseerr's Discover page and show below Jellyfin's own home sections. Titles that aren't in the library open their request page.": "Ces lignes viennent de la page Découvrir de Jellyseerr et s'affichent sous les sections de Jellyfin. Les titres absents de la médiathèque ouvrent leur page de demande.",
                 "Add seasonal rows to the home page": "Ajouter des lignes de saison à la page d'accueil",
+                "Add a Jellyseerr library to the other apps": "Ajouter une bibliothèque Jellyseerr aux autres applications",
+                "Swiftfin, Android TV and other apps can't show the rows above. They get a Jellyseerr library instead, with a folder for each row, and its titles on their home page. Jellyfin web doesn't list it.": "Swiftfin, Android TV et les autres applications ne peuvent pas afficher les lignes ci-dessus. Elles ont à la place une bibliothèque Jellyseerr, avec un dossier par ligne, et ses titres sur leur page d'accueil. Jellyfin web ne l'affiche pas.",
                 "Christmas movies and shows in December, Halloween in October, Valentine's Day in early February, Easter in the two weeks before it, New Year's Eve from December 26, spring from March 20 and summer from June 21. The most popular titles for the season, ordered for each user from the genres they watch and like. On the Jellyfin server's date.": "Films et séries de Noël en décembre, d'Halloween en octobre, de la Saint-Valentin début février, de Pâques les deux semaines qui précèdent, du Nouvel An à partir du 26 décembre, de printemps à partir du 20 mars et d'été à partir du 21 juin. Les titres les plus populaires de la saison, classés pour chaque utilisateur selon les genres qu'il regarde et aime. Selon la date du serveur Jellyfin.",
                 "Titles per row": "Titres par ligne",
                 "Leave out titles that are already in the library": "Ne pas afficher les titres déjà dans la médiathèque",

@@ -9,6 +9,9 @@ using Jellyfin.Plugin.JellyseerrRequester.Api;
 using Jellyfin.Plugin.JellyseerrRequester.Configuration;
 using Jellyfin.Plugin.JellyseerrRequester.Jellyseerr;
 using Jellyfin.Plugin.JellyseerrRequester.Localization;
+using MediaBrowser.Controller.Dto;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Querying;
@@ -39,8 +42,15 @@ public class VirtualItemFilter : IAsyncActionFilter
     // Extra wait for the age ratings of a child account's results.
     private static readonly TimeSpan ChildRatingWait = TimeSpan.FromSeconds(4);
 
+    // Library items found by Jellyseerr under another name than Jellyfin's.
+    private const int MaxLibraryMatches = 10;
+
     private readonly RequesterService _service;
     private readonly PosterRenderer _posters;
+    private readonly VirtualLibrary _library;
+    private readonly ILibraryManager _libraryManager;
+    private readonly IUserManager _userManager;
+    private readonly IDtoService _dtoService;
     private readonly ILogger<VirtualItemFilter> _logger;
 
     /// <summary>
@@ -48,11 +58,19 @@ public class VirtualItemFilter : IAsyncActionFilter
     /// </summary>
     /// <param name="service">Requester service.</param>
     /// <param name="posters">Poster renderer.</param>
+    /// <param name="library">The Jellyseerr library for apps.</param>
+    /// <param name="libraryManager">Library manager.</param>
+    /// <param name="userManager">User manager.</param>
+    /// <param name="dtoService">DTO service.</param>
     /// <param name="logger">Logger.</param>
-    public VirtualItemFilter(RequesterService service, PosterRenderer posters, ILogger<VirtualItemFilter> logger)
+    public VirtualItemFilter(RequesterService service, PosterRenderer posters, VirtualLibrary library, ILibraryManager libraryManager, IUserManager userManager, IDtoService dtoService, ILogger<VirtualItemFilter> logger)
     {
         _service = service;
         _posters = posters;
+        _library = library;
+        _libraryManager = libraryManager;
+        _userManager = userManager;
+        _dtoService = dtoService;
         _logger = logger;
     }
 
@@ -100,7 +118,20 @@ public class VirtualItemFilter : IAsyncActionFilter
                 return;
             }
 
-            // 4. Search: append Jellyseerr titles to the results.
+            // 4. The Jellyseerr library, listed with the others for apps that don't have the home page rows.
+            if (action.ControllerName == "UserViews" && action.ActionName is "GetUserViews" or "GetUserViewsLegacy"
+                && VirtualLibrary.IsListedFor(context.HttpContext.User))
+            {
+                var executed = await next().ConfigureAwait(false);
+                if (executed.Result is ObjectResult { Value: QueryResult<BaseItemDto> views } viewsResult)
+                {
+                    viewsResult.Value = new QueryResult<BaseItemDto>(views.StartIndex, views.TotalRecordCount + 1, views.Items.Append(_library.RootDto()).ToList());
+                }
+
+                return;
+            }
+
+            // 5. Search: append Jellyseerr titles to the results.
             if (Config.InjectIntoSearch && SearchTerm(context) is { } term)
             {
                 if (IsItemsQuery(action))
@@ -144,14 +175,25 @@ public class VirtualItemFilter : IAsyncActionFilter
             return;
         }
 
-        var extra = await GetSearchItemsAsync(search, movies, series, result.Items, context.HttpContext.User, context.HttpContext.RequestAborted).ConfigureAwait(false);
-        if (extra.Count == 0)
+        var (extra, library) = await GetSearchItemsAsync(search, movies, series, result.Items, context.HttpContext.User, context.HttpContext.RequestAborted).ConfigureAwait(false);
+
+        // A search inside one library or folder only gets titles to request: library items could be elsewhere.
+        if (context.ActionArguments.TryGetValue("parentId", out var parent) && parent is Guid parentId && parentId != Guid.Empty)
+        {
+            library = new List<BaseItem>();
+        }
+
+        if (extra.Count == 0 && library.Count == 0)
         {
             return;
         }
 
-        var items = result.Items.Concat(extra.Select(i => _service.ToDto(i, null, null))).ToList();
-        objectResult.Value = new QueryResult<BaseItemDto>(result.StartIndex, result.TotalRecordCount + extra.Count, items);
+        var user = UserOf(context.HttpContext.User);
+        var items = result.Items
+            .Concat(library.Select(i => _dtoService.GetBaseItemDto(i, new DtoOptions(true), user)))
+            .Concat(extra.Select(i => _service.ToDto(i, null, null)))
+            .ToList();
+        objectResult.Value = new QueryResult<BaseItemDto>(result.StartIndex, result.TotalRecordCount + library.Count + extra.Count, items);
     }
 
     private async Task InjectIntoSearchHintsAsync(ActionExecutingContext context, ActionExecutionDelegate next, string term)
@@ -171,13 +213,34 @@ public class VirtualItemFilter : IAsyncActionFilter
         }
 
         var existing = result.SearchHints.Select(h => new BaseItemDto { Name = h.Name, ProductionYear = h.ProductionYear, Type = h.Type }).ToList();
-        var extra = await GetSearchItemsAsync(search, movies, series, existing, context.HttpContext.User, context.HttpContext.RequestAborted).ConfigureAwait(false);
-        if (extra.Count == 0)
+        var existingIds = result.SearchHints.Select(h => h.Id).ToHashSet();
+        var (extra, library) = await GetSearchItemsAsync(search, movies, series, existing, context.HttpContext.User, context.HttpContext.RequestAborted).ConfigureAwait(false);
+        library = library.Where(i => !existingIds.Contains(i.Id)).ToList();
+        if (extra.Count == 0 && library.Count == 0)
         {
             return;
         }
 
-        var hints = result.SearchHints.Concat(extra.Select(i =>
+        var user = UserOf(context.HttpContext.User);
+        var libraryHints = library.Select(i =>
+        {
+            var dto = _dtoService.GetBaseItemDto(i, new DtoOptions(false) { ImageTypeLimit = 1 }, user);
+            return new SearchHint
+            {
+                Id = dto.Id,
+                Name = dto.Name,
+                MatchedTerm = term,
+                ProductionYear = dto.ProductionYear,
+                PrimaryImageTag = dto.ImageTags is not null && dto.ImageTags.TryGetValue(ImageType.Primary, out var tag) ? tag : null,
+                PrimaryImageAspectRatio = dto.PrimaryImageAspectRatio,
+                Type = dto.Type,
+                IsFolder = dto.IsFolder,
+                RunTimeTicks = dto.RunTimeTicks,
+                MediaType = dto.MediaType
+            };
+        });
+
+        var hints = result.SearchHints.Concat(libraryHints).Concat(extra.Select(i =>
         {
             var dto = _service.ToDto(i, null, null);
             return new SearchHint
@@ -194,24 +257,28 @@ public class VirtualItemFilter : IAsyncActionFilter
                 MediaType = MediaType.Unknown
             };
         })).ToList();
-        objectResult.Value = new SearchHintResult(hints, result.TotalRecordCount + extra.Count);
+        objectResult.Value = new SearchHintResult(hints, result.TotalRecordCount + library.Count + extra.Count);
     }
 
-    private async Task<List<SearchItemDto>> GetSearchItemsAsync(Task<List<SearchItemDto>> search, bool movies, bool series, IReadOnlyList<BaseItemDto> libraryItems, System.Security.Claims.ClaimsPrincipal user, CancellationToken cancellationToken)
+    private async Task<(List<SearchItemDto> Titles, List<BaseItem> Library)> GetSearchItemsAsync(Task<RequesterService.SearchResults> search, bool movies, bool series, IReadOnlyList<BaseItemDto> libraryItems, System.Security.Claims.ClaimsPrincipal user, CancellationToken cancellationToken)
     {
+        var none = (new List<SearchItemDto>(), new List<BaseItem>());
+
         // Don't hold up Jellyfin's own results for long if Jellyseerr is slow.
         var finished = await Task.WhenAny(search, Task.Delay(SearchWait, cancellationToken)).ConfigureAwait(false);
         if (finished != search)
         {
             _logger.LogWarning("Jellyseerr Requester: Jellyseerr search took longer than {Seconds}s, results skipped", SearchWait.TotalSeconds);
-            return new List<SearchItemDto>();
+            return none;
         }
 
         if (search.IsFaulted)
         {
             _logger.LogWarning(search.Exception?.GetBaseException(), "Jellyseerr Requester: Jellyseerr search failed");
-            return new List<SearchItemDto>();
+            return none;
         }
+
+        var library = LibraryMatches(search.Result.Library, movies, series, libraryItems, user);
 
         // Library items are already filtered out by TMDB id; also skip same title + year as a local result
         // (covers items without a TMDB id).
@@ -221,14 +288,37 @@ public class VirtualItemFilter : IAsyncActionFilter
                 && (l.ProductionYear is null || item.Year is null || l.ProductionYear.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) == item.Year)));
 
         var max = Math.Clamp(Config.MaxResults, 1, 100);
-        var results = search.Result;
+        var results = search.Result.Titles;
         var items = results.Where(i => i.MediaType == "movie" && movies && !InLibrary(i)).Take(max)
             .Concat(results.Where(i => i.MediaType == "tv" && series && !InLibrary(i)).Take(max))
             .ToList();
 
         // Child mode: titles above the child's age don't show up at all.
-        return await _service.FilterForChildAsync(user, items, ChildRatingWait, cancellationToken).ConfigureAwait(false);
+        return (await _service.FilterForChildAsync(user, items, ChildRatingWait, cancellationToken).ConfigureAwait(false), library);
     }
+
+    // Library movies and series Jellyseerr found that Jellyfin's own search didn't, that the user may see.
+    private List<BaseItem> LibraryMatches(IEnumerable<Guid> ids, bool movies, bool series, IReadOnlyList<BaseItemDto> found, System.Security.Claims.ClaimsPrincipal principal)
+    {
+        var user = UserOf(principal);
+        if (user is null)
+        {
+            return new List<BaseItem>();
+        }
+
+        var already = found.Select(i => i.Id).ToHashSet();
+        return ids
+            .Where(id => !already.Contains(id))
+            .Select(id => _libraryManager.GetItemById(id))
+            .OfType<BaseItem>()
+            .Where(i => (movies && i is MediaBrowser.Controller.Entities.Movies.Movie) || (series && i is MediaBrowser.Controller.Entities.TV.Series))
+            .Where(i => i.IsVisible(user))
+            .Take(MaxLibraryMatches)
+            .ToList();
+    }
+
+    private Jellyfin.Database.Implementations.Entities.User? UserOf(System.Security.Claims.ClaimsPrincipal principal)
+        => Guid.TryParse(principal.FindFirst("Jellyfin-UserId")?.Value, out var userId) ? _userManager.GetUserById(userId) : null;
 
     private static string NormalizeTitle(string? title)
     {
@@ -339,6 +429,10 @@ public class VirtualItemFilter : IAsyncActionFilter
         var ct = context.HttpContext.RequestAborted;
         var user = context.HttpContext.User;
         var name = action.ControllerName + "." + action.ActionName;
+        if (id.Kind == VirtualKind.Folder)
+        {
+            return await HandleFolderAsync(context, action, name, id).ConfigureAwait(false);
+        }
 
         switch (name)
         {
@@ -400,6 +494,69 @@ public class VirtualItemFilter : IAsyncActionFilter
         return EmptyResultFor(action);
     }
 
+    // The Jellyseerr library and its folders.
+    private async Task<IActionResult> HandleFolderAsync(ActionExecutingContext context, ControllerActionDescriptor action, string name, VirtualId id)
+    {
+        var ct = context.HttpContext.RequestAborted;
+        var user = context.HttpContext.User;
+        switch (name)
+        {
+            case "Image.GetItemImage":
+            case "Image.GetItemImage2":
+            case "Image.GetItemImageByIndex":
+            case "Image.HeadItemImage":
+            case "Image.HeadItemImage2":
+            case "Image.HeadItemImageByIndex":
+                var data = await _library.GetImageAsync(user, id, Width(context), ct).ConfigureAwait(false);
+                if (data is null || data.Length == 0)
+                {
+                    return new NotFoundResult();
+                }
+
+                context.HttpContext.Response.Headers.CacheControl = "public, max-age=3600";
+                return new FileContentResult(data, "image/jpeg");
+
+            case "UserLibrary.GetItem":
+            case "UserLibrary.GetItemLegacy":
+                return new OkObjectResult(await _library.GetFolderAsync(user, id, ct).ConfigureAwait(false));
+
+            case "Items.GetItems":
+            case "Items.GetItemsByUserIdLegacy":
+                if (context.ActionArguments.TryGetValue("parentId", out var parent) && VirtualId.TryParse(parent, out var parentId) && parentId == id)
+                {
+                    return new OkObjectResult(await _library.GetItemsAsync(user, id, context.ActionArguments, ct).ConfigureAwait(false));
+                }
+
+                return new OkObjectResult(new QueryResult<BaseItemDto>());
+
+            case "UserLibrary.GetLatestMedia":
+            case "UserLibrary.GetLatestMediaLegacy":
+                var limit = context.ActionArguments.TryGetValue("limit", out var l) && l is int n && n > 0 ? Math.Min(n, 100) : 20;
+                return new OkObjectResult(await _library.GetLatestAsync(user, limit, ct).ConfigureAwait(false));
+
+            case "Items.GetItemUserData":
+            case "Items.GetItemUserDataLegacy":
+            case "Items.UpdateItemUserData":
+            case "Items.UpdateItemUserDataLegacy":
+                return new OkObjectResult(VirtualLibrary.EmptyUserData(id));
+        }
+
+        return EmptyResultFor(action);
+    }
+
+    private static int? Width(ActionExecutingContext context)
+    {
+        foreach (var key in new[] { "fillWidth", "maxWidth", "width" })
+        {
+            if (context.ActionArguments.TryGetValue(key, out var w) && w is int value && value > 0)
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+
     private static bool WantsSeasons(ActionExecutingContext context)
     {
         var types = context.ActionArguments.TryGetValue("includeItemTypes", out var value) && value is BaseItemKind[] t ? t : Array.Empty<BaseItemKind>();
@@ -414,7 +571,9 @@ public class VirtualItemFilter : IAsyncActionFilter
         {
             try
             {
-                dtos.Add(await GetItemDtoAsync(id, context.HttpContext.User, ct).ConfigureAwait(false));
+                dtos.Add(id.Kind == VirtualKind.Folder
+                    ? await _library.GetFolderAsync(context.HttpContext.User, id, ct).ConfigureAwait(false)
+                    : await GetItemDtoAsync(id, context.HttpContext.User, ct).ConfigureAwait(false));
             }
             catch (JellyseerrException ex)
             {
