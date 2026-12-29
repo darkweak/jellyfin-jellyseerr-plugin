@@ -140,6 +140,29 @@ public sealed class RecommendationService : IHostedService, IDisposable
     }
 
     /// <summary>
+    /// Calculates a user's recommendations again now, e.g. from the settings page.
+    /// </summary>
+    /// <param name="userId">Jellyfin user id.</param>
+    /// <returns>Whether they were calculated (false: the previous ones are kept, the log says why), and how many.</returns>
+    public async Task<(bool Calculated, int Count)> RecalculateNowAsync(Guid userId)
+    {
+        DateTime before;
+        lock (_lock)
+        {
+            before = Load(userId).CalculatedAt;
+        }
+
+        // One already running started before this click: let it finish, then calculate again.
+        await Running(userId).ConfigureAwait(false);
+        await RecalculateAsync(userId).ConfigureAwait(false);
+        lock (_lock)
+        {
+            var record = Load(userId);
+            return (record.CalculatedAt > before, record.Titles.Count);
+        }
+    }
+
+    /// <summary>
     /// Gets what's related to one title, ranked for a user from what they watched and liked.
     /// </summary>
     /// <param name="userId">Jellyfin user id.</param>

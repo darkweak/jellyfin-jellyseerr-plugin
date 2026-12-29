@@ -6,7 +6,9 @@ using System.Threading.Tasks;
 using Jellyfin.Plugin.JellyseerrRequester.Configuration;
 using Jellyfin.Plugin.JellyseerrRequester.Jellyseerr;
 using Jellyfin.Plugin.JellyseerrRequester.Localization;
+using Jellyfin.Plugin.JellyseerrRequester.Recommendations;
 using Jellyfin.Plugin.JellyseerrRequester.Virtual;
+using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -24,16 +26,22 @@ public class JellyseerrRequesterController : ControllerBase
 
     private readonly JellyseerrClient _client;
     private readonly RequesterService _service;
+    private readonly RecommendationService _recommendations;
+    private readonly IUserManager _userManager;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="JellyseerrRequesterController"/> class.
     /// </summary>
     /// <param name="client">Jellyseerr client.</param>
     /// <param name="service">Requester service.</param>
-    public JellyseerrRequesterController(JellyseerrClient client, RequesterService service)
+    /// <param name="recommendations">Recommendation service.</param>
+    /// <param name="userManager">User manager.</param>
+    public JellyseerrRequesterController(JellyseerrClient client, RequesterService service, RecommendationService recommendations, IUserManager userManager)
     {
         _client = client;
         _service = service;
+        _recommendations = recommendations;
+        _userManager = userManager;
     }
 
     private static PluginConfiguration Config => Plugin.Instance?.Configuration ?? new PluginConfiguration();
@@ -238,6 +246,31 @@ public class JellyseerrRequesterController : ControllerBase
         {
             var (version, user) = await _client.TestConnectionAsync(body.Url, body.ApiKey, cancellationToken).ConfigureAwait(false);
             return new MessageDto { Message = Localizer.T("Connected to {0} {1} as {2}.", JellyseerrClient.ServerNameFor(version), version, user) };
+        });
+
+    /// <summary>
+    /// Calculates a user's recommendations again now (admin only).
+    /// </summary>
+    /// <param name="userId">Jellyfin user id.</param>
+    /// <returns>What came out of it.</returns>
+    [HttpPost("Recommendations/{userId}/Recalculate")]
+    [Authorize(Policy = ElevationPolicy)]
+    public Task<ActionResult<MessageDto>> RecalculateRecommendations([FromRoute] Guid userId)
+        => Run(async () =>
+        {
+            var user = _userManager.GetUserById(userId) ?? throw new JellyseerrException(StatusCodes.Status404NotFound, Localizer.T("User not found."));
+            if (!JellyseerrClient.IsConfigured)
+            {
+                throw new JellyseerrException(StatusCodes.Status503ServiceUnavailable, Localizer.T("Jellyseerr is not configured. Set the URL and API key in the plugin settings."));
+            }
+
+            var (calculated, count) = await _recommendations.RecalculateNowAsync(userId).ConfigureAwait(false);
+            if (!calculated)
+            {
+                throw new JellyseerrException(StatusCodes.Status502BadGateway, Localizer.T("Could not calculate the recommendations of {0}; the previous ones are kept. The Jellyfin log says why.", user.Username));
+            }
+
+            return new MessageDto { Message = Localizer.T("{0} recommendations for {1}.", count, user.Username) };
         });
 
     private static VirtualId ToVirtualId(string mediaType, int tmdbId) => mediaType switch

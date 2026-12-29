@@ -192,7 +192,7 @@ public partial class RequesterService
         // 20 titles per page; read a few pages when titles are left out.
         for (var page = 1; page <= 3 && dto.Results.Count < max; page++)
         {
-            var raw = await _client.DiscoverAsync(list, page, cts.Token, language).ConfigureAwait(false);
+            var raw = await _client.DiscoverAsync(list, page, cts.Token).ConfigureAwait(false);
             foreach (var node in raw?["results"]?.AsArray() ?? new System.Text.Json.Nodes.JsonArray())
             {
                 // Trending also lists people; ToSearchItem skips them.

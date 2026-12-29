@@ -5,7 +5,7 @@
 **Search Jellyseerr from inside Jellyfin, and request what's missing from any app, on any screen.**
 
 ![Jellyfin 12.x](https://img.shields.io/badge/Jellyfin-12.x-00a4dc?style=flat-square&logo=jellyfin&logoColor=white)
-![Version 1.7.1](https://img.shields.io/badge/version-1.7.1-4f46e5?style=flat-square)
+![Version 1.7.2](https://img.shields.io/badge/version-1.7.2-4f46e5?style=flat-square)
 ![Works with Jellyseerr, Overseerr and Seerr](https://img.shields.io/badge/works%20with-Jellyseerr%20%C2%B7%20Overseerr%20%C2%B7%20Seerr-4f46e5?style=flat-square)
 
 [What users get](#what-users-get) ·
@@ -157,6 +157,8 @@ enough recommendations, as for a new user, the row is completed with popular tit
 
 Recommendations are recalculated in the background after each movie or episode seen, and when a title is liked.
 You can make that every few titles, and count whole seasons or shows instead of episodes.
+To recalculate a user's recommendations right away, press ↻ next to their name in the *Users* section of the
+settings page: it says how many came out, or why it couldn't.
 
 ### 8. More Like This
 On a movie or show page, **More Like This** mixes in related titles that aren't in the library, with their status badge.
@@ -211,7 +213,7 @@ hidden, since there's nothing to play yet.
 2. **Install the File Transformation plugin**, needed for the features in Jellyfin web. Under
    *Dashboard → Plugins → Repositories*, add `https://www.iamparadox.dev/jellyfin/plugins/manifest.json`, then install
    **File Transformation** from the catalog.
-3. **Get the zip** `jellyseerr-requester_1.7.1.0_jf12.zip` from the
+3. **Get the zip** `jellyseerr-requester_1.7.2.0_jf12.zip` from the
    [releases](https://github.com/darkweak/jellyfin-jellyseerr-plugin/releases) or `dist/`, or [build it](#build).
 
 4. **Stop Jellyfin.** Extract `Jellyfin.Plugin.JellyseerrRequester.dll` into

@@ -28,6 +28,9 @@
         #JellyseerrRequesterConfigPage .jsr-user-row { display: flex; align-items: center; justify-content: space-between; gap: 1em; min-height: 2.6em; }
         #JellyseerrRequesterConfigPage .jsr-user-row .checkboxContainer { margin: 0; min-width: 0; }
         #JellyseerrRequesterConfigPage .jsr-user-row .checkboxContainer span { overflow-wrap: anywhere; }
+        #JellyseerrRequesterConfigPage .jsr-user-actions { display: flex; align-items: center; gap: .25em; }
+        #JellyseerrRequesterConfigPage .jsr-recalc.jsr-busy .material-icons { animation: jsr-spin 1s linear infinite; }
+        @keyframes jsr-spin { to { transform: rotate(360deg); } }
         #JellyseerrRequesterConfigPage .jsr-age { flex: none; width: auto; padding: .35em 2em .35em .6em; font-size: .9em; }
         #JellyseerrRequesterConfigPage .jsr-age:disabled { opacity: .45; }
         #JellyseerrRequesterConfigPage .jsr-notice .material-icons { color: #d97706; font-size: 1.25em; flex: none; }
@@ -153,7 +156,7 @@
                     <p class="fieldDescription">
                         Untick a user to turn the plugin off for them: no Jellyseerr titles in their search, no home page rows, no Request button,
                         and they can't request or remove downloads. Jellyfin works for them as if the plugin weren't installed.
-                        Pick an age to put a user in child mode.
+                        Pick an age to put a user in child mode. ↻ calculates a user's recommendations again now.
                     </p>
                     <div id="userList" class="jsr-users" role="group" aria-label="Users the plugin is on for"></div>
                 </div>
@@ -356,8 +359,9 @@
                 "Offer 4K requests": "Proposer les demandes en 4K",
                 "Adds a Standard or 4K choice to the Request dialog in Jellyfin web. Needs a 4K server set up in Jellyseerr.": "Ajoute un choix Standard ou 4K à la fenêtre de demande dans Jellyfin web. Nécessite un serveur 4K configuré dans Jellyseerr.",
                 "Users": "Utilisateurs",
-                "Untick a user to turn the plugin off for them: no Jellyseerr titles in their search, no home page rows, no Request button, and they can't request or remove downloads. Jellyfin works for them as if the plugin weren't installed. Pick an age to put a user in child mode.": "Décochez un utilisateur pour désactiver le plugin pour lui : pas de titres de Jellyseerr dans sa recherche, pas de lignes sur la page d'accueil, pas de bouton Demander, et il ne peut ni faire de demandes ni retirer de téléchargements. Jellyfin fonctionne pour lui comme si le plugin n'était pas installé. Choisissez un âge pour activer le mode enfant.",
+                "Untick a user to turn the plugin off for them: no Jellyseerr titles in their search, no home page rows, no Request button, and they can't request or remove downloads. Jellyfin works for them as if the plugin weren't installed. Pick an age to put a user in child mode. ↻ calculates a user's recommendations again now.": "Décochez un utilisateur pour désactiver le plugin pour lui : pas de titres de Jellyseerr dans sa recherche, pas de lignes sur la page d'accueil, pas de bouton Demander, et il ne peut ni faire de demandes ni retirer de téléchargements. Jellyfin fonctionne pour lui comme si le plugin n'était pas installé. Choisissez un âge pour activer le mode enfant. ↻ recalcule tout de suite les recommandations d'un utilisateur.",
                 "Users the plugin is on for": "Utilisateurs pour lesquels le plugin est activé",
+                "Recalculate the recommendations of {0}": "Recalculer les recommandations de {0}",
                 "Child mode": "Mode enfant",
                 "Users in child mode can only request titles rated for their age. Their requests are tagged, so you can let them see only what they asked for with Jellyfin's parental control: in their user settings, Parental control, \"Allow items with tags\".": "En mode enfant, un utilisateur ne peut demander que des titres adaptés à son âge. Ses demandes reçoivent une étiquette : vous pouvez ainsi ne lui montrer que ce qu'il a demandé grâce au contrôle parental de Jellyfin, dans les paramètres de l'utilisateur, en autorisant les éléments qui ont cette étiquette.",
                 "Age ratings from": "Classifications par âge de",
@@ -508,8 +512,12 @@
                         + '<div class="checkboxContainer"><label>'
                         + '<input is="emby-checkbox" type="checkbox" class="jsr-user"' + (enabled ? ' checked' : '') + ' />'
                         + '<span>' + escapeHtml(user.Name) + '</span></label></div>'
+                        + '<div class="jsr-user-actions">'
                         + '<select class="jsr-age emby-select-withcolor emby-select" aria-label="' + escapeHtml(t('Child mode for {0}', user.Name)) + '"' + (enabled ? '' : ' disabled') + '>' + options + '</select>'
-                        + '</div>';
+                        + '<button is="paper-icon-button-light" type="button" class="jsr-recalc"' + (enabled ? '' : ' disabled')
+                        + ' title="' + escapeHtml(t('Recalculate the recommendations of {0}', user.Name)) + '" aria-label="' + escapeHtml(t('Recalculate the recommendations of {0}', user.Name)) + '">'
+                        + '<span class="material-icons refresh" aria-hidden="true"></span></button>'
+                        + '</div></div>';
                 }).join('');
             }
 
@@ -648,9 +656,35 @@
                 syncRestartNotice();
             });
             el('btnTestConnection').addEventListener('click', testConnection);
+
+            // Recalculates one user's recommendations; the answer says how many, or why not.
+            el('userList').addEventListener('click', function (e) {
+                var button = e.target.closest('.jsr-recalc');
+                if (!button || button.disabled) {
+                    return;
+                }
+
+                var userId = button.closest('.jsr-user-row').getAttribute('data-user-id');
+                button.disabled = true;
+                button.classList.add('jsr-busy');
+                fetch(ApiClient.getUrl('JellyseerrRequester/Recommendations/' + encodeURIComponent(userId) + '/Recalculate'), {
+                    method: 'POST',
+                    headers: { 'Authorization': 'MediaBrowser Token="' + ApiClient.accessToken() + '"' }
+                }).then(function (r) {
+                    return r.json().catch(function () { return {}; }).then(function (body) {
+                        Dashboard.alert(body.message || body.Message || ('HTTP ' + r.status));
+                    });
+                }).catch(function (err) {
+                    Dashboard.alert(t('Could not reach Jellyfin: {0}', err.message));
+                }).then(function () {
+                    button.disabled = false;
+                    button.classList.remove('jsr-busy');
+                });
+            });
             el('userList').addEventListener('change', function (e) {
                 if (e.target.classList.contains('jsr-user')) {
                     e.target.closest('.jsr-user-row').querySelector('.jsr-age').disabled = !e.target.checked;
+                    e.target.closest('.jsr-user-row').querySelector('.jsr-recalc').disabled = !e.target.checked;
                 }
             });
 

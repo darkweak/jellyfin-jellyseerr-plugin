@@ -62,6 +62,9 @@ public static partial class Localizer
         ["Popular Movies"] = "Films populaires",
         ["Popular TV Shows"] = "Séries populaires",
         ["Not found."] = "Introuvable.",
+        ["User not found."] = "Utilisateur introuvable.",
+        ["Could not calculate the recommendations of {0}; the previous ones are kept. The Jellyfin log says why."] = "Impossible de calculer les recommandations de {0} ; les précédentes sont conservées. Le journal de Jellyfin en donne la raison.",
+        ["{0} recommendations for {1}."] = "{0} recommandations pour {1}.",
 
         // Seasonal rows.
         ["Movies and shows for Valentine's Day"] = "Films et séries pour la Saint-Valentin",

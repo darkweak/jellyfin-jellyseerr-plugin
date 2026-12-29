@@ -104,12 +104,14 @@ public class JellyseerrClient
     /// <param name="list">"trending", "movies" (popular movies) or "tv" (popular shows).</param>
     /// <param name="page">Result page (1-based).</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <param name="language">Language of titles and overviews, e.g. "fr"; null for Jellyseerr's own.</param>
     /// <returns>Raw discover response.</returns>
-    public Task<JsonNode?> DiscoverAsync(string list, int page, CancellationToken cancellationToken, string? language = null)
+    public Task<JsonNode?> DiscoverAsync(string list, int page, CancellationToken cancellationToken)
     {
         var path = string.Format(CultureInfo.InvariantCulture, "/api/v1/discover/{0}?page={1}", list, page);
-        return SendAsync(HttpMethod.Get, WithLanguage(path, language), null, null, cancellationToken);
+
+        // No language: on Discover pages Jellyseerr takes it as the original language to filter by, not the one
+        // to show texts in.
+        return SendAsync(HttpMethod.Get, path, null, null, cancellationToken);
     }
 
     /// <summary>
@@ -120,12 +122,13 @@ public class JellyseerrClient
     /// <param name="id">TMDB keyword or genre id.</param>
     /// <param name="page">Result page (1-based).</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <param name="language">Language of titles and overviews, e.g. "fr"; null for Jellyseerr's own.</param>
     /// <returns>Raw discover response.</returns>
-    public Task<JsonNode?> DiscoverFilteredAsync(string mediaType, string filter, int id, int page, CancellationToken cancellationToken, string? language = null)
+    public Task<JsonNode?> DiscoverFilteredAsync(string mediaType, string filter, int id, int page, CancellationToken cancellationToken)
     {
         var path = string.Format(CultureInfo.InvariantCulture, "/api/v1/discover/{0}?{1}={2}&page={3}", mediaType == "movie" ? "movies" : "tv", filter, id, page);
-        return SendAsync(HttpMethod.Get, WithLanguage(path, language), null, null, cancellationToken);
+
+        // No language, as for DiscoverAsync.
+        return SendAsync(HttpMethod.Get, path, null, null, cancellationToken);
     }
 
     /// <summary>

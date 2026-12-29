@@ -160,7 +160,7 @@ public partial class RequesterService
         {
             try
             {
-                var raw = await _client.DiscoverFilteredAsync(source.MediaType, source.Filter, source.Id, page, cts.Token, language).ConfigureAwait(false);
+                var raw = await _client.DiscoverFilteredAsync(source.MediaType, source.Filter, source.Id, page, cts.Token).ConfigureAwait(false);
                 return (raw?["results"] as JsonArray ?? new JsonArray())
                     .Select(n => JellyseerrMapper.ToSearchItem(n, source.MediaType))
                     .OfType<SearchItemDto>()
