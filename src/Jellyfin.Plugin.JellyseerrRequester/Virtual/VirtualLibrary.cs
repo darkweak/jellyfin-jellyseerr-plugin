@@ -47,6 +47,11 @@ public class VirtualLibrary
     // How long a row may take; a slower one is left out this time.
     private static readonly TimeSpan RowWait = TimeSpan.FromSeconds(10);
 
+    // Seasonal lists: how long the list of libraries waits to leave out empty ones, and how long their content may take
+    // the first time (it's cached after that).
+    private static readonly TimeSpan SeasonalListWait = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan SeasonalContentWait = TimeSpan.FromSeconds(40);
+
     // Clients that show Jellyfin web, which already has the rows on its home page.
     private static readonly string[] WebClients = { "Jellyfin Web", "Jellyfin Media Player", "Jellyfin Desktop", "Jellyfin Android" };
 
@@ -111,8 +116,18 @@ public class VirtualLibrary
     /// <returns>The libraries.</returns>
     public async Task<List<BaseItemDto>> SeasonalLibrariesAsync(ClaimsPrincipal principal, CancellationToken cancellationToken)
     {
-        var rows = await SeasonalRowsAsync(principal, cancellationToken).ConfigureAwait(false);
-        return rows.Select(r => LibraryDto(new VirtualId(VirtualKind.Folder, r.Number), r.Title)).ToList();
+        var today = SeasonalCalendar.On(DateOnly.FromDateTime(DateTime.Now));
+        if (!Config.ShowSeasonalRows || today.Count == 0)
+        {
+            return new List<BaseItemDto>();
+        }
+
+        // Ready (cached): only the lists that have titles. Not yet: every list of today, so none is missing while
+        // Jellyseerr is slow; their content keeps loading, and apps hide a home page row that ends up empty.
+        var rows = await SeasonalRowsAsync(principal, SeasonalListWait, cancellationToken).ConfigureAwait(false);
+        return rows is not null
+            ? rows.Select(r => LibraryDto(new VirtualId(VirtualKind.Folder, r.Number), r.Title)).ToList()
+            : today.Select(s => LibraryDto(new VirtualId(VirtualKind.Folder, SeasonalNumber(s)), Localizer.T(s.Title))).ToList();
     }
 
     /// <summary>
@@ -129,9 +144,15 @@ public class VirtualLibrary
             return RootDto();
         }
 
+        if (IsSeasonal(id.TmdbId))
+        {
+            var season = SeasonOf(id.TmdbId) ?? throw new JellyseerrException(404, Localizer.T("Not found."));
+            return LibraryDto(id, Localizer.T(season.Title));
+        }
+
         var row = (await RowsAsync(principal, cancellationToken).ConfigureAwait(false)).FirstOrDefault(r => r.Number == id.TmdbId)
             ?? throw new JellyseerrException(404, Localizer.T("Not found."));
-        return IsSeasonal(row.Number) ? LibraryDto(id, row.Title) : FolderDto(row);
+        return FolderDto(row);
     }
 
     /// <summary>
@@ -144,18 +165,24 @@ public class VirtualLibrary
     /// <returns>A page of items.</returns>
     public async Task<QueryResult<BaseItemDto>> GetItemsAsync(ClaimsPrincipal principal, VirtualId parent, IDictionary<string, object?> query, CancellationToken cancellationToken)
     {
+        if (IsSeasonal(parent.TmdbId))
+        {
+            var seasonal = await ToDtosAsync(principal, await SeasonalEntriesAsync(principal, parent.TmdbId, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+            return Page(Sort(Filter(seasonal, query), query), query);
+        }
+
         var rows = await RowsAsync(principal, cancellationToken).ConfigureAwait(false);
 
         // The library browsed by folder: one per row.
         var recursive = query.TryGetValue("recursive", out var r) && r is true;
         if (parent.TmdbId == Root && !recursive)
         {
-            var folders = rows.Where(row => !IsSeasonal(row.Number)).Select(FolderDto).ToList();
+            var folders = rows.Select(FolderDto).ToList();
             return Page(folders, query);
         }
 
         var entries = parent.TmdbId == Root
-            ? rows.Where(row => !IsSeasonal(row.Number)).SelectMany(row => row.Items)
+            ? rows.SelectMany(row => row.Items)
             : rows.FirstOrDefault(row => row.Number == parent.TmdbId)?.Items ?? Enumerable.Empty<DiscoverItemDto>();
         var items = await ToDtosAsync(principal, entries, cancellationToken).ConfigureAwait(false);
         return Page(Sort(Filter(items, query), query), query);
@@ -171,10 +198,9 @@ public class VirtualLibrary
     /// <param name="library">The Jellyseerr library, or a seasonal one.</param>
     public async Task<List<BaseItemDto>> GetLatestAsync(ClaimsPrincipal principal, VirtualId library, int limit, CancellationToken cancellationToken)
     {
-        var rows = await RowsAsync(principal, cancellationToken).ConfigureAwait(false);
-        var entries = library.TmdbId == Root
-            ? rows.Where(row => !IsSeasonal(row.Number)).SelectMany(row => row.Items)
-            : rows.FirstOrDefault(row => row.Number == library.TmdbId)?.Items ?? new List<DiscoverItemDto>();
+        var entries = IsSeasonal(library.TmdbId)
+            ? await SeasonalEntriesAsync(principal, library.TmdbId, cancellationToken).ConfigureAwait(false)
+            : (await RowsAsync(principal, cancellationToken).ConfigureAwait(false)).SelectMany(row => row.Items);
         var items = await ToDtosAsync(principal, entries, cancellationToken).ConfigureAwait(false);
         return items.Take(limit).ToList();
     }
@@ -189,8 +215,11 @@ public class VirtualLibrary
     /// <returns>A JPEG, or null.</returns>
     public async Task<byte[]?> GetImageAsync(ClaimsPrincipal principal, VirtualId id, int? width, CancellationToken cancellationToken)
     {
-        var rows = await RowsAsync(principal, cancellationToken).ConfigureAwait(false);
-        var entries = id.TmdbId == Root ? rows.Where(row => !IsSeasonal(row.Number)).SelectMany(row => row.Items) : rows.FirstOrDefault(row => row.Number == id.TmdbId)?.Items ?? new List<DiscoverItemDto>();
+        var entries = IsSeasonal(id.TmdbId)
+            ? await SeasonalEntriesAsync(principal, id.TmdbId, cancellationToken).ConfigureAwait(false)
+            : id.TmdbId == Root
+                ? (await RowsAsync(principal, cancellationToken).ConfigureAwait(false)).SelectMany(row => row.Items)
+                : (await RowsAsync(principal, cancellationToken).ConfigureAwait(false)).FirstOrDefault(row => row.Number == id.TmdbId)?.Items ?? new List<DiscoverItemDto>();
         foreach (var entry in entries.Where(e => !e.InLibrary).Take(10))
         {
             var title = _service.PeekTitle(RequesterService.ToVirtualId(entry.MediaType, entry.TmdbId));
@@ -238,15 +267,21 @@ public class VirtualLibrary
         UserData = EmptyUserData(id)
     };
 
-    private async Task<List<Row>> SeasonalRowsAsync(ClaimsPrincipal principal, CancellationToken cancellationToken)
+    private static int SeasonalNumber(Season season) => SeasonalBase + SeasonalCalendar.All.ToList().FindIndex(c => c.Key == season.Key);
+
+    private static Season? SeasonOf(int number)
+        => number - SeasonalBase is var index && index >= 0 && index < SeasonalCalendar.All.Count ? SeasonalCalendar.All[index] : null;
+
+    // Today's seasonal rows with titles, or null when they aren't ready within `wait`. The calculation goes on
+    // without the request (it's shared and cached), so a later request gets them.
+    private async Task<List<Row>?> SeasonalRowsAsync(ClaimsPrincipal principal, TimeSpan wait, CancellationToken cancellationToken)
     {
         try
         {
-            var task = _service.SeasonalAsync(principal, cancellationToken);
-            if (await Task.WhenAny(task, Task.Delay(RowWait, cancellationToken)).ConfigureAwait(false) != task)
+            var task = _service.SeasonalAsync(principal, CancellationToken.None);
+            if (await Task.WhenAny(task, Task.Delay(wait, cancellationToken)).ConfigureAwait(false) != task)
             {
-                _logger.LogDebug("Jellyseerr Requester: seasonal rows took too long for the apps' libraries");
-                return new List<Row>();
+                return null;
             }
 
             return (await task.ConfigureAwait(false))
@@ -256,9 +291,28 @@ public class VirtualLibrary
         }
         catch (Exception ex) when (ex is JellyseerrException or OperationCanceledException)
         {
-            _logger.LogDebug("Jellyseerr Requester: no seasonal libraries: {Message}", ex.Message);
+            _logger.LogWarning("Jellyseerr Requester: no seasonal lists for the apps: {Message}", ex.Message);
             return new List<Row>();
         }
+    }
+
+    // The titles of one seasonal list, waiting longer than the list of libraries does: they're what's asked for.
+    private async Task<List<DiscoverItemDto>> SeasonalEntriesAsync(ClaimsPrincipal principal, int number, CancellationToken cancellationToken)
+    {
+        var rows = await SeasonalRowsAsync(principal, SeasonalContentWait, cancellationToken).ConfigureAwait(false);
+        if (rows is null)
+        {
+            _logger.LogWarning("Jellyseerr Requester: the seasonal list {Season} took more than {Seconds}s; it shows on the next refresh", SeasonOf(number)?.Key, SeasonalContentWait.TotalSeconds);
+            return new List<DiscoverItemDto>();
+        }
+
+        var row = rows.FirstOrDefault(r => r.Number == number);
+        if (row is null)
+        {
+            _logger.LogInformation("Jellyseerr Requester: the seasonal list {Season} has no titles today", SeasonOf(number)?.Key);
+        }
+
+        return row?.Items ?? new List<DiscoverItemDto>();
     }
 
     private BaseItemDto FolderDto(Row row) => new()
@@ -311,7 +365,6 @@ public class VirtualLibrary
             loads.Add(Get(() => One(Downloads, "Downloads", _service.DownloadsAsync(principal, false, cancellationToken)), "downloads"));
         }
 
-        loads.Add(SeasonalRowsAsync(principal, cancellationToken));
         if (config.ShowRecommendationsRow)
         {
             loads.Add(Get(() => One(Recommended, "Recommended for you", _service.RecommendationsAsync(principal, cancellationToken)), "recommendations"));
